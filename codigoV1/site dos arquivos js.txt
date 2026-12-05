@@ -1,3 +1,5 @@
 https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.7/Sortable.min.js
-
 https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js
+ou baixar direto no terminal:
+curl -O https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.7/Sortable.min.js
+curl -O https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js
