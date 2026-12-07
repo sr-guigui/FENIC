@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>LeiaLab - Aluno (Robô ESP32)</title>
+  <script src="html5-qrcode.min.js"></script>
+  <script src="Sortable.min.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      /* Paleta SESI (mantida) */
+      --red: #e30613;
+      --red-dark: #b80510;
+      --red-deep: #92040d;
+      --bg-app: #f3f4f6;
+      --ink: #24272c;
+      --muted: #62666d;
+      --line: #dedfe3;
+
+      /* Cores dos blocos */
+      --col-andar: #f59e0b;
+      --col-girar: #ec4899;
+      --col-repetir: #8b5cf6;
+      --col-se_entao: #14b8a6;
+      --col-ultrassonico: #3b82f6;
+      --col-cor: #10b981;
+      --col-intervalo: #0891b2;
+      --col-parar: #dc2626;
+
+      --font: Arial, Helvetica, sans-serif;
+      --header-h: 84px;
+      --footer-h: 78px;
+      --sidebar-w: 280px;
+      --shadow-card: 0 2px 8px rgba(24,29,39,.06);
+      --shadow-pop: 0 18px 60px rgba(24,29,39,.22);
+    }
+
+    html, body { width: 100%; height: 100%; overflow: hidden; font-family: var(--font); background: var(--bg-app); color: var(--ink); -webkit-tap-highlight-color: transparent; }
+    button, input, select { font-family: var(--font); }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #1a65b8; outline-offset: 2px; }
+
+    #app { display: grid; grid-template-rows: var(--header-h) 1fr var(--footer-h); grid-template-columns: var(--sidebar-w) 1fr; grid-template-areas: "header header" "sidebar main" "footer footer"; width: 100vw; height: 100vh; height: 100dvh; }
+
+    /* ═════════ HEADER ═════════ */
+    #header { grid-area: header; background: var(--red); color: #fff; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; gap: 16px; position: relative; z-index: 10; }
+    #header::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: rgba(255,255,255,.25); }
+    .brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .brand svg { width: 92px; height: 53px; flex-shrink: 0; }
+    .brand-name { font-size: 26px; font-weight: 700; letter-spacing: 4px; line-height: 1; }
+    .brand-sub { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; font-weight: 700; letter-spacing: .5px; }
+    #squad-display { display: inline-block; padding: 3px 9px; border: 1px solid rgba(255,255,255,.7); border-radius: 4px; font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; transition: background-color .4s; }
+    .header-right { display: flex; align-items: center; gap: 10px; }
+    .chip { display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.14); border: 1px solid rgba(255,255,255,.35); border-radius: 6px; padding: 10px 14px; font-size: 13px; font-weight: 700; color: #fff; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #9ca3af; flex-shrink: 0; }
+    .dot.on { background: #22c55e; }
+    .dot.run { background: #fbbf24; animation: pulse 1s infinite; }
+    @keyframes pulse { 50% { opacity: .35; } }
+    #btn-feedback { cursor: pointer; position: relative; transition: background .15s; }
+    #btn-feedback:hover { background: rgba(0,0,0,.26); }
+    #fb-badge { position: absolute; top: -8px; right: -8px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #fff; color: var(--red-dark); font-size: 12px; font-weight: 900; display: none; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+    #fb-badge.show { display: flex; }
+    .sesi-logo { height: 44px; border-radius: 3px; display: block; }
+
+    /* ═════════ SIDEBAR ═════════ */
+    #sidebar { grid-area: sidebar; background: #fff; border-right: 1px solid var(--line); padding: 18px 16px; display: flex; flex-direction: column; align-items: center; gap: 16px; overflow-y: auto; min-height: 0; }
+    #sidebar::-webkit-scrollbar { width: 5px; } #sidebar::-webkit-scrollbar-thumb { background: rgba(227,6,19,.3); border-radius: 4px; }
+    .panel-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: #44484f; text-transform: uppercase; align-self: flex-start; display: flex; align-items: center; justify-content: space-between; width: 100%; }
+    .divider { width: 100%; height: 1px; background: #e5e6e9; flex-shrink: 0; }
+
+    /* Sensores ao vivo */
+    .sensor-card { width: 100%; background: #f7f7f8; border: 1px solid var(--line); border-top: 3px solid var(--red); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .pill { font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 10px; background: #e5e7eb; color: #4b5563; letter-spacing: .5px; }
+    .pill.on { background: #dcfce7; color: #166534; }
+    .sensor-row { display: flex; flex-direction: column; gap: 6px; }
+    .sensor-head { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; font-weight: 700; color: #44484f; }
+    .sensor-value { font-size: 24px; font-weight: 900; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .sensor-value small { font-size: 12px; font-weight: 700; color: var(--muted); margin-left: 2px; }
+    .dist-bar { height: 8px; border-radius: 4px; background: #e5e7eb; overflow: hidden; }
+    #dist-fill { height: 100%; width: 0; border-radius: 4px; background: #22c55e; transition: width .25s, background .25s; }
+    .cor-line { display: flex; align-items: center; gap: 10px; }
+    #cor-swatch { width: 34px; height: 34px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1px #cbd0d6, inset 0 0 0 1px rgba(0,0,0,.08); background: #d1d5db; transition: background .2s; flex-shrink: 0; }
+    #cor-nome { font-size: 18px; font-weight: 900; }
+    #cor-raw { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+    /* QR */
+    .qr-wrapper { background: #f7f7f8; border: 1px solid var(--line); padding: 12px; border-radius: 8px; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    #qr-reader { width: 200px !important; height: 200px !important; background: #eceef0; border-radius: 6px; overflow: hidden; }
+    #qr-locked-overlay { position: absolute; inset: 0; background: rgba(255,255,255,.92); border-radius: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 32px; font-weight: 900; color: var(--red); opacity: 0; pointer-events: none; }
+    #qr-locked-overlay.show { opacity: 1; }
+    .qr-status { font-size: 12px; font-weight: 700; color: #425448; text-align: center; }
+
+    /* Voz */
+    .mic-section { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    #btn-mic { width: 70px; height: 70px; border-radius: 50%; border: none; background: var(--red); color: #fff; font-size: 28px; cursor: pointer; box-shadow: 0 4px 12px rgba(227,6,19,.25); transition: background .15s, transform .1s; }
+    #btn-mic:hover { background: var(--red-dark); } #btn-mic:active { transform: scale(.93); }
+    #btn-mic.listening { animation: pulse 0.8s infinite; background: var(--red-deep); }
+    #voice-transcript { font-size: 11px; font-weight: 600; color: #585d65; text-align: center; min-height: 36px; background: #f7f7f8; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; line-height: 1.5; }
+
+    /* Blocos rápidos */
+    .quick-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; padding-bottom: 12px; }
+    .quick-btn { background: #fff; color: #30343a; border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 6px; padding: 10px 6px; min-height: 62px; font-size: 12px; font-weight: 800; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; transition: background .12s, box-shadow .12s; }
+    .quick-btn:hover { background: #f7f7f8; box-shadow: var(--shadow-card); } .quick-btn:active { transform: scale(.95); }
+    .quick-btn .qi { font-size: 20px; }
+    .quick-btn.wide { grid-column: span 2; }
+
+    /* ═════════ ÁREA DE BLOCOS ═════════ */
+    #main { grid-area: main; display: flex; flex-direction: column; overflow: hidden; min-width: 0; min-height: 0; }
+    .timeline-header { padding: 18px 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #fff; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    .timeline-title { font-size: 13px; font-weight: 800; letter-spacing: .8px; text-transform: uppercase; display: flex; align-items: center; gap: 8px; }
+    .block-count-badge { background: var(--red); color: #fff; font-size: 11px; font-weight: 800; padding: 4px 8px; border-radius: 4px; min-width: 26px; text-align: center; }
+    .timeline-hint { font-size: 12px; font-weight: 700; color: var(--muted); }
+    #code-workspace { flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; background-color: var(--bg-app); background-image: radial-gradient(#d8dbe0 .8px, transparent .8px); background-size: 20px 20px; }
+    #code-workspace::-webkit-scrollbar { width: 6px; } #code-workspace::-webkit-scrollbar-thumb { background: rgba(227,6,19,.3); border-radius: 4px; }
+    .hat-wrapper { padding: 26px 32px 0; }
+    .hat-block { background: var(--red); color: #fff; padding: 14px 20px 14px 26px; border-radius: 14px 14px 4px 4px; display: flex; align-items: center; gap: 10px; width: 100%; max-width: 760px; box-shadow: 0 3px 10px rgba(227,6,19,.18); font-weight: 700; font-size: 15px; }
+    #timeline-container { padding: 0 32px 40px; flex: 1; position: relative; min-height: 150px; }
+    .timeline-empty { position: absolute; inset: 0; padding: 60px 20px 20px; display: flex; flex-direction: column; align-items: center; gap: 12px; pointer-events: none; }
+    .timeline-empty svg { width: 150px; opacity: .14; }
+    .empty-text { font-size: 14px; color: #676c75; text-align: center; line-height: 1.8; }
+
+    .block-card { width: 100%; max-width: 760px; background: #fff; border-radius: 4px 8px 8px 4px; margin-bottom: 8px; box-shadow: var(--shadow-card); position: relative; cursor: grab; border-left: 12px solid var(--c, #ccc); animation: pop .25s ease-out; }
+    .block-card:active { cursor: grabbing; }
+    @keyframes pop { from { transform: scale(.94) translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+    .block-header { display: flex; align-items: center; gap: 12px; padding: 12px 48px 12px 14px; min-height: 60px; flex-wrap: wrap; }
+    .block-icon-bg { width: 44px; height: 44px; border-radius: 6px; background: #f3f4f6; display: flex; align-items: center; justify-content: center; font-size: 24px; flex-shrink: 0; }
+    .block-label { font-size: 15px; font-weight: 700; white-space: nowrap; }
+    .block-inputs-wrapper { display: flex; align-items: center; gap: 8px 10px; flex: 1; flex-wrap: wrap; min-width: 0; }
+    .fgroup { display: flex; align-items: center; gap: 6px; }
+    .block-param-label { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; }
+    .block-input { border: 1px solid #cdd0d5; border-radius: 5px; padding: 8px 10px; font-size: 14px; font-weight: 600; color: var(--ink); background: #fff; max-width: 100%; }
+    .block-input[type="number"] { width: 86px; text-align: center; }
+    .block-input.error { border-color: #ef4444; background: #fee2e2; }
+    .block-source { font-size: 10px; font-weight: 800; color: var(--muted); }
+    .btn-delete { position: absolute; top: 14px; right: 14px; width: 28px; height: 28px; border-radius: 5px; border: none; background: #f0f1f3; color: #6b7280; font-size: 12px; font-weight: 900; cursor: pointer; transition: background .15s, color .15s; }
+    .btn-delete:hover { background: var(--red); color: #fff; }
+    .nested-zone { min-height: 50px; margin: 0 14px 12px 30px; padding: 10px; background: #f7f8fa; border-left: 3px dashed #d2d5db; border-radius: 0 0 10px 0; }
+    .nested-zone:empty::after { content: "Arraste blocos para cá..."; display: block; padding: 12px; font-size: 13px; color: var(--muted); font-style: italic; }
+    .block-divider { font-size: 12px; font-weight: 900; color: var(--muted); padding: 4px 16px 6px 30px; text-transform: uppercase; }
+    .sortable-ghost { opacity: .35; } .sortable-chosen { box-shadow: 0 10px 28px rgba(227,6,19,.18); }
+
+    /* ═════════ FOOTER ═════════ */
+    #footer { grid-area: footer; background: #fff; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: center; gap: 12px; padding: 14px 24px; box-shadow: 0 -3px 14px rgba(24,29,39,.03); }
+    .btn-footer { height: 50px; padding: 0 24px; border-radius: 6px; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 8px; border: 1px solid #cdd0d5; background: #fff; color: #44484f; transition: background .15s, transform .1s; }
+    .btn-footer:hover { background: #f3f4f6; } .btn-footer:active { transform: scale(.97); }
+    .btn-run { flex: 1; max-width: 340px; justify-content: center; background: var(--red); color: #fff; border-color: var(--red); box-shadow: 0 3px 10px rgba(227,6,19,.2); }
+    .btn-run:hover { background: var(--red-dark); }
+    .btn-stop { border-color: #edb9bd; background: #fff5f5; color: var(--red-dark); }
+    .btn-stop:hover { background: #ffe8ea; }
+
+    /* ═════════ TOAST / MODAIS ═════════ */
+    #toast { position: fixed; top: 100px; right: 20px; background: #fff; color: var(--ink); padding: 12px 18px; border-radius: 6px; font-size: 14px; font-weight: 700; line-height: 1.5; max-width: min(420px, calc(100vw - 40px)); box-shadow: var(--shadow-pop); border-left: 4px solid var(--red); transform: translateX(140%); transition: transform .3s; z-index: 999; }
+    #toast.show { transform: none; }
+    .overlay { position: fixed; inset: 0; background: rgba(30,32,38,.5); backdrop-filter: blur(4px); z-index: 200; display: flex; align-items: center; justify-content: center; padding: 16px; opacity: 0; pointer-events: none; transition: opacity .2s; }
+    .overlay.show { opacity: 1; pointer-events: all; }
+    .modal { background: #fff; border: 1px solid #e1e3e7; border-top: 6px solid var(--red); border-radius: 10px; box-shadow: var(--shadow-pop); width: 90vw; max-width: 540px; max-height: 90dvh; display: flex; flex-direction: column; overflow: hidden; }
+    .modal-header { padding: 20px 24px; display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 18px; font-weight: 800; border-bottom: 1px solid #e5e6e9; }
+    .modal-close { width: 34px; height: 34px; border: none; border-radius: 5px; background: #f0f1f3; color: #545963; font-weight: 900; cursor: pointer; }
+    .modal-close:hover { background: var(--red); color: #fff; }
+    .modal-body { padding: 18px 24px; overflow-y: auto; flex: 1; }
+    .modal-body pre { background: #f7f7f8; color: #922431; border: 1px solid #e1e3e7; border-radius: 6px; padding: 14px; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+    .modal-footer { padding: 14px 24px; display: flex; gap: 10px; border-top: 1px solid #e5e6e9; }
+    .modal-btn { flex: 1; padding: 12px; border: none; border-radius: 6px; font-weight: 800; cursor: pointer; background: #f0f1f3; color: #44484f; }
+    .modal-btn.send { background: var(--red); color: #fff; } .modal-btn.send:hover { background: var(--red-dark); }
+    .squad-grid { display: grid; grid-template-columns: 1fr; gap: 10px; padding: 8px 24px 28px; }
+    .squad-btn { background: #fff; color: #30343a; border: 1px solid var(--line); border-left: 6px solid var(--sq); border-radius: 6px; font-size: 16px; font-weight: 800; padding: 18px 12px; cursor: pointer; transition: background .15s, box-shadow .15s; }
+    .squad-btn:hover { background: #f5f6f8; box-shadow: var(--shadow-card); }
+    .key { color: #ab1225; } .str { color: #316445; } .num { color: #82480a; } .kw { color: #7c3593; } .null { color: #62666d; }
+
+    /* ═════════ TELA DE FEEDBACKS (lado direito) ═════════ */
+    #fb-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100vw); background: #fff; z-index: 300; box-shadow: -10px 0 40px rgba(24,29,39,.25); display: flex; flex-direction: column; transform: translateX(105%); transition: transform .3s ease; border-left: 6px solid var(--red); }
+    #fb-panel.show { transform: none; }
+    .fb-head { background: var(--red); color: #fff; padding: 20px 20px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .fb-head h2 { font-size: 18px; font-weight: 800; }
+    .fb-head small { display: block; font-size: 11px; font-weight: 600; opacity: .85; margin-top: 2px; }
+    .fb-head-btns { display: flex; gap: 8px; }
+    .fb-icon-btn { width: 36px; height: 36px; border-radius: 6px; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.14); color: #fff; font-size: 16px; font-weight: 900; cursor: pointer; }
+    .fb-icon-btn:hover { background: rgba(0,0,0,.28); }
+    #fb-list { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: var(--bg-app); }
+    .fb-empty { text-align: center; color: var(--muted); font-size: 14px; line-height: 1.7; padding: 50px 20px; }
+    .fb-item { display: flex; gap: 10px; align-items: flex-start; animation: pop .25s ease-out; }
+    .fb-avatar { width: 38px; height: 38px; border-radius: 50%; background: var(--red); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0; }
+    .fb-bubble { background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--fc, #9ca3af); border-radius: 4px 12px 12px 12px; padding: 10px 12px; font-size: 14px; line-height: 1.5; box-shadow: var(--shadow-card); }
+    .fb-meta { font-size: 11px; color: var(--muted); font-weight: 700; margin-top: 4px; }
+    .fb-item.ok { --fc: #22c55e; } .fb-item.aviso { --fc: #f59e0b; } .fb-item.erro { --fc: #ef4444; } .fb-item.dica { --fc: #3b82f6; } .fb-item.info { --fc: #9ca3af; }
+
+
+    /* ═════════ BARRA DO DESAFIO + POPUP ═════════ */
+    .desafio-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 28px; background: #fff7f7; border-bottom: 1px solid #f0d3d6; border-left: 6px solid var(--red); }
+    .desafio-bar.livre, .desafio-bar.espera { background: #f7f8fa; border-left-color: #9ca3af; border-bottom-color: var(--line); }
+    .db-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .db-ico { font-size: 22px; flex-shrink: 0; }
+    .db-title { font-size: 14px; font-weight: 800; }
+    .db-desc { font-size: 12px; color: var(--muted); line-height: 1.4; max-width: 640px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .db-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .db-ok { display: none; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 800; padding: 5px 10px; border-radius: 12px; }
+    .db-ok.show { display: inline-block; }
+    .db-btn { border: 1px solid #e4b8bc; background: #fff; color: var(--red-dark); font-weight: 800; font-size: 12px; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+    .db-btn:hover { background: #ffecee; }
+    .dp-kicker-chip { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--red); text-transform: uppercase; }
+    .dp-title { font-size: 24px; font-weight: 900; margin: 4px 0 10px; }
+    .dp-desc { font-size: 16px; line-height: 1.6; color: #30343a; }
+    .dp-tags { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 4px; }
+    .dp-tag { background: #f3f4f6; border: 1px solid var(--line); border-radius: 14px; padding: 5px 11px; font-size: 12px; font-weight: 700; color: #44484f; }
+    .dp-hint { margin-top: 14px; font-size: 13px; color: var(--muted); background: #f7f7f8; border-left: 4px solid var(--red); padding: 10px 12px; border-radius: 4px; line-height: 1.5; }
+    .btn-cam { margin-top: 4px; width: 100%; border: 0; background: var(--red); color: #fff; font-weight: 800; font-size: 12px; padding: 10px; border-radius: 6px; cursor: pointer; }
+    .btn-cam:hover { background: var(--red-dark); }
+    .lnk-seguro { display: block; text-align: center; font-size: 11px; font-weight: 800; color: var(--red-dark); margin-top: 6px; }
+
+    .block-hint { font-size: 12px; font-weight: 700; color: var(--muted); line-height: 1.4; }
+    .cmd-row { display: flex; gap: 6px; width: 100%; }
+    .cmd-row input { flex: 1; min-width: 0; border: 1px solid #cdd0d5; border-radius: 5px; padding: 8px 9px; font-size: 12px; font-weight: 600; background: #fff; }
+    .cmd-row button { border: none; background: var(--red); color: #fff; font-weight: 800; border-radius: 5px; padding: 0 12px; cursor: pointer; }
+    .cmd-row button:hover { background: var(--red-dark); }
+    .voz-modo { font-size: 10px; font-weight: 700; color: var(--muted); text-align: center; line-height: 1.4; }
+
+    @media (max-width: 900px) {
+      .desafio-bar { padding: 10px 16px; }
+      :root { --sidebar-w: 250px; }
+      #header { padding: 0 16px; } .brand-name { font-size: 20px; letter-spacing: 3px; }
+      .sesi-logo { display: none; }
+      .timeline-header { padding: 14px 16px; } .hat-wrapper { padding: 20px 16px 0; } #timeline-container { padding: 0 16px 28px; }
+      .btn-footer { padding: 0 14px; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ESCOLHA DO SQUAD -->
+<div class="overlay show" id="squad-overlay" style="z-index:9999">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-header" style="justify-content:center; border-bottom:none; padding-bottom:6px">🏁 Escolha seu Squad</div>
+    <div style="text-align:center; color:var(--muted); font-size:14px; padding:0 24px 14px">A Léia precisa saber quem está enviando os comandos!<br>A cor do squad é a mesma que aparece no LED do robô.</div>
+    <div class="squad-grid">
+      <button class="squad-btn" style="--sq:#3b82f6" onclick="selectSquad('Squad Azul','#3b82f6')">🟦 Squad Azul</button>
+      <button class="squad-btn" style="--sq:#ef4444" onclick="selectSquad('Squad Vermelho','#ef4444')">🟥 Squad Vermelho</button>
+      <button class="squad-btn" style="--sq:#22c55e" onclick="selectSquad('Squad Verde','#22c55e')">🟩 Squad Verde</button>
+    </div>
+  </div>
+</div>
+
+<div id="app">
+  <!-- HEADER: logo do Arduino no canto superior esquerdo -->
+  <header id="header">
+    <div class="brand">
+      <svg viewBox="-52 -30 104 60" aria-label="Arduino" role="img"><path fill="none" stroke="#fff" stroke-width="8.5" stroke-linejoin="round" d="M0 0 C9 -25 44 -25 44 0 C44 25 9 25 0 0 C-9 -25 -44 -25 -44 0 C-44 25 -9 25 0 0 Z"/><path fill="none" stroke="#fff" stroke-width="5" d="M-30 0H-14M-22 -8V8M14 0H30"/></svg>
+      <div>
+        <div class="brand-name">ARDUINO</div>
+        <div class="brand-sub"><span>LeiaLab · Robô Arduino/ESP32</span><span id="squad-display">Sem squad</span></div>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <div class="chip" title="Conexão com o robô"><div class="dot" id="robo-dot"></div><span id="robo-label">Robô offline</span></div>
+      <!-- Acesso aos feedbacks humanizados (lado direito) -->
+      <button class="chip" id="btn-feedback" onclick="abrirFeedbacks()">💬 Feedbacks<span id="fb-badge">0</span></button>
+      <img class="sesi-logo" src="data:image/png;base64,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" alt="SESI" />
+    </div>
+  </header>
+
+  <!-- SIDEBAR -->
+  <aside id="sidebar">
+    <!-- Sensores em tempo real (canto superior esquerdo da área de trabalho) -->
+    <div class="sensor-card" aria-live="polite">
+      <div class="panel-label">📡 Sensores ao vivo <span class="pill" id="sens-pill">OFFLINE</span></div>
+      <div class="sensor-row">
+        <div class="sensor-head"><span>📏 Ultrassônico</span><span class="sensor-value"><span id="s-dist">—</span><small id="s-dist-un"></small></span></div>
+        <div class="dist-bar"><div id="dist-fill"></div></div>
+      </div>
+      <div class="sensor-row">
+        <div class="sensor-head"><span>🎨 Sensor de cor</span></div>
+        <div class="cor-line">
+          <div id="cor-swatch"></div>
+          <div><div id="cor-nome">—</div><div id="cor-raw"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+    <span class="panel-label">📷 Ler QR Code</span>
+    <div class="qr-wrapper">
+      <div style="position:relative; width:200px; height:200px;">
+        <div id="qr-reader"></div>
+        <div id="qr-locked-overlay">🔒<div id="qr-lock-timer" style="font-size:14px">2s</div></div>
+      </div>
+      <div class="qr-status" id="qr-status">Abrindo a câmera...</div>
+      <button class="btn-cam" id="btn-camera" style="display:none" onclick="iniciarCamera()">📷 Ativar câmera</button>
+      <a class="lnk-seguro" id="lnk-seguro" style="display:none" href="#">🔒 Abrir versão segura (libera a câmera)</a>
+    </div>
+
+    <div class="divider"></div>
+    <div class="mic-section">
+      <span class="panel-label">🎤 Comando de Voz</span>
+      <button id="btn-mic" title="Falar comando">🎤</button>
+      <div id="voice-transcript">…diga "repetir 3 vezes andar frente 20"…</div>
+      <div class="cmd-row">
+        <input id="cmd-text" type="text" placeholder="ou digite: andar frente 20" autocomplete="off" aria-label="Digitar comando">
+        <button id="btn-cmd" onclick="enviarComandoTexto()" title="Criar blocos a partir do texto">OK</button>
+      </div>
+      <div class="voz-modo" id="voz-modo"></div>
+      <button class="btn-cam" id="btn-voz-offline" style="display:none" onclick="instalarVozOffline()">⬇ Baixar voz offline (precisa de internet uma vez)</button>
+      <a class="lnk-seguro" id="lnk-seguro-mic" style="display:none" href="#">🔒 Abrir versão segura (libera o microfone)</a>
+    </div>
+
+    <div class="divider"></div>
+    <span class="panel-label">➕ Adicionar Bloco</span>
+    <div class="quick-btns">
+      <button class="quick-btn" style="--c:var(--col-andar)" onclick="addBlockToContainer('andar')"><span class="qi">🚶</span>Andar</button>
+      <button class="quick-btn" style="--c:var(--col-girar)" onclick="addBlockToContainer('girar')"><span class="qi">🔄</span>Girar</button>
+      <button class="quick-btn" style="--c:var(--col-repetir)" onclick="addBlockToContainer('repetir')"><span class="qi">🔁</span>Repetir</button>
+      <button class="quick-btn" style="--c:var(--col-se_entao)" onclick="addBlockToContainer('se_entao')"><span class="qi">🔀</span>Se / Senão</button>
+      <button class="quick-btn" style="--c:var(--col-ultrassonico)" onclick="addBlockToContainer('ultrassonico')"><span class="qi">📏</span>Ultrassônico</button>
+      <button class="quick-btn" style="--c:var(--col-cor)" onclick="addBlockToContainer('cor')"><span class="qi">🎨</span>Sensor de Cor</button>
+      <button class="quick-btn" style="--c:var(--col-intervalo)" onclick="addBlockToContainer('intervalo')"><span class="qi">⏱️</span>Intervalo</button>
+      <button class="quick-btn" style="--c:var(--col-parar)" onclick="addBlockToContainer('parar')"><span class="qi">🛑</span>Parar</button>
+    </div>
+  </aside>
+
+  <!-- ÁREA DE BLOCOS -->
+  <main id="main">
+    <div class="timeline-header">
+      <div class="timeline-title">🎬 Programa da Léia <span class="block-count-badge" id="block-count">0</span></div>
+      <div class="timeline-hint">Encaixe os blocos abaixo ↓ · a Léia espera 2 s entre um bloco e outro</div>
+    </div>
+    <div class="desafio-bar espera" id="desafio-bar">
+      <div class="db-main"><span class="db-ico" id="db-ico">🆓</span>
+        <div><div class="db-title" id="db-title">Modo livre</div><div class="db-desc" id="db-desc">Nenhum desafio ativo: monte o que quiser!</div></div></div>
+      <div class="db-right"><span class="db-ok" id="db-ok">✓ Concluído</span><button class="db-btn" id="db-btn" onclick="reabrirDesafio()">Ver desafio</button></div>
+    </div>
+    <div id="code-workspace">
+      <div class="hat-wrapper"><div class="hat-block"><span>▶</span><span>quando o botão 2 do robô for apertado</span></div></div>
+      <div id="timeline-container" class="nested-zone root-zone">
+        <div class="timeline-empty" id="timeline-empty">
+          <svg viewBox="-52 -30 104 60" aria-label="Arduino" role="img"><path fill="none" stroke="#000" stroke-width="8.5" stroke-linejoin="round" d="M0 0 C9 -25 44 -25 44 0 C44 25 9 25 0 0 C-9 -25 -44 -25 -44 0 C-44 25 -9 25 0 0 Z"/><path fill="none" stroke="#000" stroke-width="5" d="M-30 0H-14M-22 -8V8M14 0H30"/></svg>
+          <div class="empty-text">Nenhum bloco ainda!<br>Leia um QR, fale um comando ou use os botões ao lado.</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer id="footer">
+    <button class="btn-footer btn-stop" onclick="handleStop()">⏹ Parar</button>
+    <button class="btn-footer btn-run" onclick="handleExecute()">▶ Enviar para o Robô</button>
+    <button class="btn-footer" onclick="handleClear()">🗑 Limpar</button>
+  </footer>
+</div>
+
+<div id="toast"></div>
+
+<!-- PROGRAMA (pré-visualização) -->
+<div class="overlay" id="modal-overlay">
+  <div class="modal">
+    <div class="modal-header"><span>🚀 Programa do seu squad</span><button class="modal-close" onclick="closeModal()">✕</button></div>
+    <div class="modal-body"><pre id="modal-payload"></pre></div>
+    <div class="modal-footer">
+      <button class="modal-btn send" onclick="sendToRobot()">📡 Enviar para a Léia</button>
+      <button class="modal-btn" onclick="closeModal()">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- POPUP DO DESAFIO (aparece para todos os alunos quando o professor ativa) -->
+<div class="overlay" id="desafio-overlay" style="z-index:500">
+  <div class="modal" style="max-width:580px">
+    <div class="modal-header"><span id="dp-kicker">🎯 Novo desafio!</span><button class="modal-close" onclick="fecharDesafio()">✕</button></div>
+    <div class="modal-body">
+      <div class="dp-kicker-chip" id="dp-turma"></div>
+      <div class="dp-title" id="dp-title"></div>
+      <p class="dp-desc" id="dp-desc"></p>
+      <div class="dp-tags" id="dp-tags"></div>
+      <div class="dp-hint">A Léia vai comentar o seu programa em <strong>💬 Feedbacks</strong>. Ela é meio desastrada, então ajude-a a chegar no acerto!</div>
+    </div>
+    <div class="modal-footer"><button class="modal-btn send" onclick="fecharDesafio()">Bora, squad!</button></div>
+  </div>
+</div>
+
+<!-- TELA DE FEEDBACKS HUMANIZADOS -->
+<aside id="fb-panel" aria-label="Feedbacks da Léia">
+  <div class="fb-head">
+    <div><h2>💬 Feedbacks da Léia</h2><small id="fb-sub">Só mensagens do seu squad</small></div>
+    <div class="fb-head-btns">
+      <button class="fb-icon-btn" id="btn-voz" onclick="alternarVoz()" title="Ler os feedbacks em voz alta" aria-label="Leitura dos feedbacks" aria-pressed="true">🔊</button>
+      <button class="fb-icon-btn" onclick="fecharFeedbacks()" title="Fechar">✕</button>
+    </div>
+  </div>
+  <div id="fb-list"><div class="fb-empty" id="fb-empty">Ainda não tenho nada pra dizer 😄<br>Envie um programa e eu comento por aqui!</div></div>
+</aside>
+
+<script>
+const BACKEND_URL = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : 'http://localhost:5000';
+
+/* ══════════════ SQUAD ══════════════ */
+let currentSquad = '';
+let squadCor = '';          // 'azul' | 'vermelho' | 'verde'
+
+function selectSquad(nome, cor) {
+  currentSquad = nome;
+  squadCor = nome.replace('Squad ', '').toLowerCase();
+  const badge = document.getElementById('squad-display');
+  badge.textContent = nome;
+  badge.style.backgroundColor = cor;
+  document.getElementById('squad-overlay').classList.remove('show');
+  ultimoFeedbackId = 0; primeiraCargaFb = true;
+  document.querySelectorAll('.fb-item').forEach(e => e.remove());
+  document.getElementById('fb-empty').style.display = '';
+  showToast(`Bem-vindo, ${nome}! 🚀`, 3000);
+
+  buscarFeedbacks(); buscarAula();
+}
+
+/* ══════════════ UTILIDADES ══════════════ */
+const toastEl = document.getElementById('toast');
+let toastTimer = null;
+function showToast(msg, duration = 3000) {
+  toastEl.textContent = msg; toastEl.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration);
+}
+
+/* ══════════════ SENSORES AO VIVO ══════════════ */
+const COR_HEX = { vermelho: '#ef4444', verde: '#22c55e', azul: '#3b82f6', nenhuma: '#d1d5db' };
+const COR_NOME = { vermelho: 'Vermelho', verde: 'Verde', azul: 'Azul', nenhuma: 'Sem cor' };
+
+function pintarOffline() {
+  document.getElementById('sens-pill').textContent = 'OFFLINE';
+  document.getElementById('sens-pill').classList.remove('on');
+  document.getElementById('s-dist').textContent = '—';
+  document.getElementById('s-dist-un').textContent = '';
+  document.getElementById('dist-fill').style.width = '0';
+  document.getElementById('cor-swatch').style.background = '#d1d5db';
+  document.getElementById('cor-nome').textContent = '—';
+  document.getElementById('cor-raw').textContent = '';
+  document.getElementById('robo-dot').className = 'dot';
+  document.getElementById('robo-label').textContent = 'Robô offline';
+}
+
+async function atualizarSensores() {
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/sensores`, { cache: 'no-store' });
+    const s = await res.json();
+    if (!s.online) { pintarOffline(); return; }
+
+    document.getElementById('sens-pill').textContent = 'AO VIVO';
+    document.getElementById('sens-pill').classList.add('on');
+
+    const distEl = document.getElementById('s-dist'), unEl = document.getElementById('s-dist-un'), fill = document.getElementById('dist-fill');
+    if (s.dist === null || s.dist === undefined) {
+      distEl.textContent = 'fora do alcance'; unEl.textContent = ''; fill.style.width = '100%'; fill.style.background = '#22c55e';
+      distEl.style.fontSize = '14px';
+    } else {
+      distEl.style.fontSize = '';
+      distEl.textContent = s.dist.toFixed(1); unEl.textContent = 'cm';
+      fill.style.width = Math.max(3, Math.min(100, s.dist)) + '%';
+      fill.style.background = s.dist < 15 ? '#ef4444' : (s.dist < 30 ? '#f59e0b' : '#22c55e');
+    }
+
+    document.getElementById('cor-swatch').style.background = COR_HEX[s.cor] || '#d1d5db';
+    document.getElementById('cor-nome').textContent = COR_NOME[s.cor] || '—';
+    document.getElementById('cor-raw').textContent = `R ${s.r} · G ${s.g} · B ${s.b}`;
+
+    const dot = document.getElementById('robo-dot');
+    dot.className = 'dot ' + (s.estado === 'executando' ? 'run' : 'on');
+    document.getElementById('robo-label').textContent =
+      s.estado === 'executando' ? `Executando (${s.equipe || ''})` : `Robô conectado${s.equipe ? ' · ' + s.equipe : ''}`;
+  } catch (e) { pintarOffline(); }
+}
+
+/* ══════════════ FEEDBACKS HUMANIZADOS ══════════════ */
+let ultimoFeedbackId = 0;
+let primeiraCargaFb = true;
+let fbNaoLidos = 0;
+let vozLigada = true;
+const fbPanel = document.getElementById('fb-panel');
+const fbList = document.getElementById('fb-list');
+const fbBadge = document.getElementById('fb-badge');
+
+function abrirFeedbacks() { fbPanel.classList.add('show'); fbNaoLidos = 0; atualizarBadge(); }
+function fecharFeedbacks() { fbPanel.classList.remove('show'); }
+function atualizarBadge() { fbBadge.textContent = fbNaoLidos; fbBadge.classList.toggle('show', fbNaoLidos > 0); }
+const botaoVoz = document.getElementById('btn-voz');
+const navegadorEdge = /\b(?:Edg|EdgA|EdgiOS)\//.test(navigator.userAgent);
+const audioFeedback = new Audio();
+let pedidoVoz = null;
+let urlAudioFeedback = null;
+
+function limparAudioFeedback() {
+  audioFeedback.pause();
+  audioFeedback.removeAttribute('src');
+  if (urlAudioFeedback) URL.revokeObjectURL(urlAudioFeedback);
+  urlAudioFeedback = null;
+}
+
+function pararLeitura() {
+  if (pedidoVoz) pedidoVoz.abort();
+  pedidoVoz = null;
+  limparAudioFeedback();
+  window.speechSynthesis?.cancel();
+}
+
+audioFeedback.addEventListener('ended', limparAudioFeedback);
+
+function alternarVoz() {
+  vozLigada = !vozLigada;
+  botaoVoz.textContent = vozLigada ? '🔊' : '🔇';
+  botaoVoz.setAttribute('aria-pressed', String(vozLigada));
+  if (!vozLigada) pararLeitura();
+}
+
+function escolherFranciscaLocal() {
+  if (!navegadorEdge || !window.speechSynthesis) return null;
+  return speechSynthesis.getVoices().find(voz =>
+    voz.localService && /^pt[-_]BR$/i.test(voz.lang) && /\bFrancisca\b/i.test(voz.name)
+  ) || null;
+}
+
+async function tocarDii(texto, pedido) {
+  if (pedido.signal.aborted) return;
+  try {
+    const resposta = await fetch(`${BACKEND_URL}/api/voz`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texto }),
+      signal: pedido.signal
+    });
+    if (!resposta.ok) throw new Error('Voz local indisponível.');
+    const audio = await resposta.blob();
+    if (pedido.signal.aborted) return;
+    urlAudioFeedback = URL.createObjectURL(audio);
+    audioFeedback.src = urlAudioFeedback;
+    await audioFeedback.play();
+    if (!pedido.signal.aborted) botaoVoz.title = 'Voz Dii (português do Brasil, servidor local)';
+  } catch (erro) {
+    if (pedido.signal.aborted) return;
+    limparAudioFeedback();
+    const mensagem = erro.name === 'NotAllowedError'
+      ? 'O navegador bloqueou o áudio. Interaja com a página e tente outro feedback.'
+      : 'Voz offline indisponível. No computador do servidor, rode preparar_offline.py.';
+    botaoVoz.title = mensagem;
+    showToast(mensagem, 6500);
+  }
+}
+
+function falar(texto) {
+  if (!vozLigada) return;
+  const limpo = texto.replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').trim();
+  if (!limpo) return;
+  pararLeitura();
+  const pedido = new AbortController();
+  pedidoVoz = pedido;
+  const francisca = escolherFranciscaLocal();
+  if (!francisca) {
+    tocarDii(limpo, pedido);
+    return;
+  }
+
+  const fala = new SpeechSynthesisUtterance(limpo);
+  fala.voice = francisca;
+  fala.lang = 'pt-BR';
+  fala.onstart = () => {
+    if (!pedido.signal.aborted) botaoVoz.title = 'Voz Microsoft Francisca (local)';
+  };
+  fala.onerror = () => tocarDii(limpo, pedido);
+  speechSynthesis.speak(fala);
+}
+
+const FB_ICONE = { ok: '😄', aviso: '🤔', erro: '😅', dica: '💡', info: '🤖' };
+
+function desenharFeedback(f) {
+  document.getElementById('fb-empty').style.display = 'none';
+  const item = document.createElement('div');
+  item.className = `fb-item ${f.tipo}`;
+  const avatar = document.createElement('div'); avatar.className = 'fb-avatar'; avatar.textContent = FB_ICONE[f.tipo] || '🤖';
+  const corpo = document.createElement('div');
+  const bolha = document.createElement('div'); bolha.className = 'fb-bubble'; bolha.textContent = f.texto;
+  const meta = document.createElement('div'); meta.className = 'fb-meta'; meta.textContent = f.hora;
+  corpo.append(bolha, meta);
+  item.append(avatar, corpo);
+  fbList.insertBefore(item, fbList.firstChild);      // mais novo em cima
+}
+
+async function buscarFeedbacks() {
+  if (!squadCor) return;
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/feedbacks?desde=${ultimoFeedbackId}&squad=${squadCor}`, { cache: 'no-store' });
+    const dados = await res.json();
+    const novos = dados.feedbacks || [];
+    novos.forEach(desenharFeedback);
+    if (novos.length) {
+      ultimoFeedbackId = Math.max(ultimoFeedbackId, ...novos.map(f => f.id));
+      if (!primeiraCargaFb) {
+        const ultimo = novos[novos.length - 1];
+        showToast(`🤖 ${ultimo.texto}`, 5000);
+        falar(ultimo.texto);
+        if (!fbPanel.classList.contains('show')) { fbNaoLidos += novos.length; atualizarBadge(); }
+      }
+    }
+    primeiraCargaFb = false;
+  } catch (e) { /* servidor fora do ar: tenta de novo no próximo ciclo */ }
+}
+
+/* ══════════════ BLOCOS ══════════════ */
+const OP_OPTS = [{ val: 'menor', txt: 'Menor que' }, { val: 'maior', txt: 'Maior que' }];
+const COR_OPTS = [{ val: 'nenhuma', txt: 'Sem cor ⚪' }, { val: 'verde', txt: 'Verde 🟢' }, { val: 'azul', txt: 'Azul 🔵' }, { val: 'vermelho', txt: 'Vermelho 🔴' }];
+
+const BLOCK_META = {
+  andar: { icon: '🚶', label: 'Andar', color: 'var(--col-andar)', fields: [
+    { key: 'direcao', type: 'select', label: 'Direção', default: '', options: [{ val: '', txt: 'Escolha...' }, { val: 'frente', txt: 'Frente ⬆️' }, { val: 'tras', txt: 'Trás ⬇️' }] },
+    { key: 'cm', type: 'number', label: 'Distância (cm)', default: '' }
+  ]},
+  girar: { icon: '🔄', label: 'Girar', color: 'var(--col-girar)', fields: [
+    { key: 'direcao', type: 'select', label: 'Lado', default: '', options: [{ val: '', txt: 'Escolha...' }, { val: 'esquerda', txt: 'Esquerda ⬅️' }, { val: 'direita', txt: 'Direita ➡️' }] },
+    { key: 'graus', type: 'number', label: 'Graus (°)', default: '' }
+  ]},
+  repetir: { icon: '🔁', label: 'Repetir', color: 'var(--col-repetir)', isContainer: true, fields: [
+    { key: 'vezes', type: 'number', label: 'Vezes (Loops)', default: '' }
+  ]},
+  se_entao: { icon: '🔀', label: 'Se / Senão', color: 'var(--col-se_entao)', isIfElse: true, fields: [
+    { key: 'sensor', type: 'select', label: 'Sensor', default: 'ultrassonico', options: [{ val: 'ultrassonico', txt: 'Ultrassônico 📏' }, { val: 'cor', txt: 'Cor 🎨' }] },
+    { key: 'operador', type: 'select', label: 'Distância', default: 'menor', options: OP_OPTS, showKey: 'sensor', showVal: 'ultrassonico' },
+    { key: 'distancia', type: 'number', label: 'cm', default: '', showKey: 'sensor', showVal: 'ultrassonico' },
+    { key: 'cor', type: 'select', label: 'Cor lida', default: 'nenhuma', options: COR_OPTS, showKey: 'sensor', showVal: 'cor' }
+  ]},
+  ultrassonico: { icon: '📏', label: 'Ultrassônico', color: 'var(--col-ultrassonico)', fields: [
+    { key: 'operador', type: 'select', label: 'Esperar distância', default: 'menor', options: OP_OPTS },
+    { key: 'distancia', type: 'number', label: 'cm', default: '' },
+    { key: 'tempo', type: 'number', label: 'Tempo máx (s)', default: '5' }
+  ]},
+  cor: { icon: '🎨', label: 'Sensor de Cor', color: 'var(--col-cor)', fields: [
+    { key: 'cor', type: 'select', label: 'Esperar a cor', default: 'nenhuma', options: COR_OPTS },
+    { key: 'tempo', type: 'number', label: 'Tempo (s)', default: '5' }
+  ]},
+  intervalo: { icon: '⏱️', label: 'Intervalo', color: 'var(--col-intervalo)', fields: [
+    { key: 'tempo', type: 'number', label: 'Esperar (s)', default: '5' }
+  ]},
+  parar: { icon: '🛑', label: 'Parar o robô', color: 'var(--col-parar)', fields: [],
+    hint: 'Desliga os motores e encerra o programa.' }
+};
+
+const codeWorkspace = document.getElementById('code-workspace');
+const timelineContainer = document.getElementById('timeline-container');
+const timelineEmpty = document.getElementById('timeline-empty');
+const blockCount = document.getElementById('block-count');
+
+function updateUI() {
+  const count = document.querySelectorAll('.block-card').length;
+  blockCount.textContent = count;
+  timelineEmpty.style.display = count > 0 ? 'none' : 'flex';
+}
+
+function initSortable(el) {
+  if (typeof Sortable === 'undefined') return;
+  new Sortable(el, {
+    group: 'nested', animation: 150, fallbackOnBody: true, swapThreshold: 0.65,
+    ghostClass: 'sortable-ghost', chosenClass: 'sortable-chosen',
+    filter: '.btn-delete, .block-input', preventOnFilter: false,
+    onEnd: updateUI
+  });
+}
+initSortable(timelineContainer);
+
+function aplicarVisibilidade(card) {
+  const header = card.querySelector(':scope > .block-header');
+  header.querySelectorAll('.fgroup[data-showkey]').forEach(g => {
+    const ctrl = header.querySelector(`[data-key="${g.dataset.showkey}"]`);
+    g.style.display = (ctrl && ctrl.value === g.dataset.showval) ? '' : 'none';
+  });
+}
+
+function createBlockDOM(tipo, data, source) {
+  const meta = BLOCK_META[tipo];
+  if (!meta) return null;
+  const params = (data && data.parametros) || {};
+  const card = document.createElement('div');
+  card.className = 'block-card';
+  card.style.setProperty('--c', meta.color);
+  card.dataset.tipo = tipo;
+
+  let inputs = '';
+  meta.fields.forEach(f => {
+    const val = (params[f.key] !== undefined && params[f.key] !== null && !Number.isNaN(params[f.key])) ? params[f.key] : f.default;
+    const show = f.showKey ? ` data-showkey="${f.showKey}" data-showval="${f.showVal}"` : '';
+    let campo;
+    if (f.type === 'select') {
+      const opts = f.options.map(o => `<option value="${o.val}" ${String(val) === o.val ? 'selected' : ''}>${o.txt}</option>`).join('');
+      campo = `<select class="block-input" data-key="${f.key}">${opts}</select>`;
+    } else {
+      campo = `<input class="block-input" type="number" step="any" data-key="${f.key}" value="${val}" placeholder="?">`;
+    }
+    inputs += `<div class="fgroup"${show}><div class="block-param-label">${f.label}</div>${campo}</div>`;
+  });
+
+  const origem = source === 'qr' ? '🔲 QR' : source === 'voz' ? '🎤 Voz' : '👆 Manual';
+  let html = `
+    <button class="btn-delete" title="Apagar bloco">✕</button>
+    <div class="block-header">
+      <div class="block-icon-bg">${meta.icon}</div>
+      <div class="block-label">${meta.label}</div>
+      <div class="block-inputs-wrapper">${inputs}${meta.hint ? `<div class="block-hint">${meta.hint}</div>` : ''}</div>
+      <div class="block-source">${origem}</div>
+    </div>`;
+  if (meta.isContainer) html += `<div class="nested-zone loop-body"></div>`;
+  else if (meta.isIfElse) html += `<div class="block-divider">Faça (se for verdade):</div><div class="nested-zone if-body"></div>
+                                   <div class="block-divider">Senão:</div><div class="nested-zone else-body"></div>`;
+  card.innerHTML = html;
+
+  card.querySelector('.btn-delete').addEventListener('click', () => { card.remove(); updateUI(); });
+  card.querySelectorAll('.block-input').forEach(inp => {
+    const aoMudar = () => { inp.classList.remove('error'); aplicarVisibilidade(card); };
+    inp.addEventListener('change', aoMudar); inp.addEventListener('input', () => inp.classList.remove('error'));
+  });
+  card.querySelectorAll('.nested-zone').forEach(initSortable);
+  aplicarVisibilidade(card);
+  return card;
+}
+
+function addBlockToContainer(tipo, data = {}, container = timelineContainer, source = 'manual') {
+  const el = createBlockDOM(tipo, data, source);
+  if (!el) return null;
+  container.appendChild(el);
+  codeWorkspace.scrollTop = codeWorkspace.scrollHeight;
+  updateUI(); showToast('✅ Bloco adicionado!', 1800);
+  return el;
+}
+
+function readDOMtoAST(container) {
+  const acoes = [];
+  Array.from(container.children).forEach(el => {
+    if (!el.classList.contains('block-card')) return;
+    const tipo = el.dataset.tipo, meta = BLOCK_META[tipo];
+    const parametros = {};
+    el.querySelectorAll(':scope > .block-header .block-input').forEach(inp => {
+      parametros[inp.dataset.key] = inp.type === 'number' ? (inp.value === '' ? null : Number(inp.value)) : inp.value;
+    });
+    const no = { tipo, label: meta.label, parametros };
+    if (meta.isContainer) no.acoes_internas = readDOMtoAST(el.querySelector(':scope > .loop-body'));
+    else if (meta.isIfElse) {
+      no.acoes_se = readDOMtoAST(el.querySelector(':scope > .if-body'));
+      no.acoes_senao = readDOMtoAST(el.querySelector(':scope > .else-body'));
+    }
+    acoes.push(no);
+  });
+  return acoes;
+}
+
+/* ══════════════ QR CODE ══════════════ */
+let qrLocked = false;
+const qrStatus = document.getElementById('qr-status');
+const qrLockedOv = document.getElementById('qr-locked-overlay');
+const qrLockTimer = document.getElementById('qr-lock-timer');
+
+function mapQrToTipo(texto) {
+  const m = { andar: 'andar', girar: 'girar', repetir: 'repetir', se_senao: 'se_entao', se_entao: 'se_entao', ultrassonico: 'ultrassonico', cor: 'cor',
+    intervalo: 'intervalo', esperar: 'intervalo', espera: 'intervalo', parar: 'parar', pare: 'parar' };
+  return m[(texto || '').trim().toLowerCase()] || null;
+}
+
+function aoLerQR(texto) {
+  if (qrLocked) return;
+  const tipo = mapQrToTipo(texto);
+  if (!tipo) { qrStatus.textContent = '⚠️ QR Code desconhecido'; return; }
+  qrLocked = true; qrLockedOv.classList.add('show');
+  addBlockToContainer(tipo, {}, timelineContainer, 'qr');
+  qrStatus.textContent = '✅ Lido!';
+  let seg = 2; qrLockTimer.textContent = seg + 's';
+  const iv = setInterval(() => {
+    seg--; qrLockTimer.textContent = seg + 's';
+    if (seg <= 0) { clearInterval(iv); qrLocked = false; qrLockedOv.classList.remove('show'); qrStatus.textContent = 'Aponte para o bloco!'; }
+  }, 1000);
+}
+
+/* A câmera só funciona em endereço SEGURO: https://, http://localhost ou arquivo local.
+   Abrindo por http://IP:5000 o navegador bloqueia (por isso só abria clicando no arquivo). */
+let urlSegura = null;
+async function obterUrlSegura() {
+  // Pergunta ao servidor qual é a porta HTTPS (câmera e microfone só abrem em endereço seguro)
+  if (urlSegura) return urlSegura;
+  if (location.protocol !== 'http:' || location.hostname === 'localhost') return null;
+  try {
+    const r = await fetch(`${BACKEND_URL}/status`, { cache: 'no-store' });
+    const d = await r.json();
+    if (d.porta_https) urlSegura = `https://${location.hostname}:${d.porta_https}/aluno`;
+  } catch (e) { /* servidor fora do ar */ }
+  return urlSegura;
+}
+
+let qrLeitor = null, qrRodando = false, qrTentando = false;
+const btnCamera = document.getElementById('btn-camera');
+const lnkSeguro = document.getElementById('lnk-seguro');
+
+function camFalhou(msg, mostrarBotao) {
+  qrStatus.textContent = msg;
+  btnCamera.style.display = mostrarBotao ? '' : 'none';
+}
+
+async function iniciarCamera() {
+  if (qrRodando || qrTentando) return;
+  qrTentando = true;
+  btnCamera.style.display = 'none'; lnkSeguro.style.display = 'none';
+  qrStatus.textContent = 'Abrindo a câmera...';
+  try {
+    if (typeof Html5Qrcode === 'undefined') { camFalhou('⚠️ Leitor de QR indisponível (falta html5-qrcode.min.js ao lado do servidor)', true); return; }
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camFalhou('🔒 O navegador só libera a câmera em endereço seguro.', false);
+      const u = await obterUrlSegura();
+      if (u) { lnkSeguro.href = u; lnkSeguro.style.display = 'block'; }
+      return;
+    }
+    if (!qrLeitor) qrLeitor = new Html5Qrcode('qr-reader');
+    const cfg = { fps: 10, qrbox: { width: 180, height: 180 } };
+    try {
+      await qrLeitor.start({ facingMode: 'environment' }, cfg, aoLerQR, () => {});
+    } catch (e1) {
+      const cams = await Html5Qrcode.getCameras();            // sem câmera traseira: usa a que existir
+      if (!cams || !cams.length) throw e1;
+      await qrLeitor.start(cams[cams.length - 1].id, cfg, aoLerQR, () => {});
+    }
+    qrRodando = true; qrStatus.textContent = 'Aponte para o bloco!';
+  } catch (e) {
+    const n = (e && (e.name || e.message || e)) + '';
+    if (/NotAllowed|Permission/i.test(n)) camFalhou('🚫 Permita o uso da câmera no navegador e toque em "Ativar câmera".', true);
+    else if (/NotFound|Devices/i.test(n)) camFalhou('📷 Nenhuma câmera encontrada neste aparelho.', true);
+    else if (/NotReadable|Track/i.test(n)) camFalhou('📷 A câmera está sendo usada por outro programa/aba.', true);
+    else camFalhou('⚠️ Câmera indisponível. Toque em "Ativar câmera" para tentar de novo.', true);
+  } finally { qrTentando = false; }
+}
+
+function initQR() { iniciarCamera(); }
+
+/* ══════════════ VOZ ══════════════ */
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const voiceBox = document.getElementById('voice-transcript');
+const micBtn = document.getElementById('btn-mic');
+const VOZ_DICA = '…diga "repetir 3 vezes andar frente 20"…';
+let isListening = false, recognition = null;
+
+function primeiroNumero(txt) { const m = txt.match(/(\d+(?:[.,]\d+)?)/); return m ? parseFloat(m[1].replace(',', '.')) : null; }
+function corNaFrase(txt) {
+  if (/(sem cor|nenhuma)/.test(txt)) return 'nenhuma';
+  if (/verde/.test(txt)) return 'verde';
+  if (/azul/.test(txt)) return 'azul';
+  if (/vermelh/.test(txt)) return 'vermelho';
+  return 'nenhuma';
+}
+
+// Converte uma frase simples em blocos dentro do container
+function processarClausulas(texto, container) {
+  let adicionou = false;
+  texto.split(/,| e depois | depois | então | entao /).forEach(c => {
+    c = c.trim(); if (!c) return;
+    const n = primeiroNumero(c);
+    if (/(gir|vira|virar)/.test(c)) {
+      const dir = /esquerda/.test(c) ? 'esquerda' : (/direita/.test(c) ? 'direita' : '');
+      addBlockToContainer('girar', { parametros: { direcao: dir, graus: n } }, container, 'voz'); adicionou = true;
+    } else if (/(andar|anda|caminh|frente|tr[áa]s)/.test(c)) {
+      const dir = /tr[áa]s/.test(c) ? 'tras' : 'frente';
+      addBlockToContainer('andar', { parametros: { direcao: dir, cm: n } }, container, 'voz'); adicionou = true;
+    } else if (/(ultrass|dist[âa]ncia|obst[áa]culo)/.test(c)) {
+      const op = /(maior|livre|mais de)/.test(c) ? 'maior' : 'menor';
+      addBlockToContainer('ultrassonico', { parametros: { operador: op, distancia: n } }, container, 'voz'); adicionou = true;
+    } else if (/\bcor\b/.test(c)) {
+      addBlockToContainer('cor', { parametros: { cor: corNaFrase(c), tempo: 5 } }, container, 'voz'); adicionou = true;
+    } else if (/(esper|aguard|intervalo|pausa)/.test(c)) {
+      addBlockToContainer('intervalo', { parametros: { tempo: n } }, container, 'voz'); adicionou = true;
+    } else if (/\b(parar|pare|stop|desligar|desliga)\b/.test(c)) {
+      addBlockToContainer('parar', {}, container, 'voz'); adicionou = true;
+    }
+  });
+  return adicionou;
+}
+
+function interpretarFala(original) {
+  let t = original.toLowerCase();
+  const nums = { um: 1, uma: 1, dois: 2, duas: 2, 'três': 3, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10 };
+  for (const w in nums) t = t.replace(new RegExp(`(^|\\s)${w}(?=\\s|$)`, 'gi'), `$1${nums[w]}`);
+
+  let alvo = timelineContainer, senaoAlvo = null, resto = t, criou = false;
+
+  const mSe = t.match(/^(?:se|quando)\s+(.*?)(?:,|\s+então\s+|\s+entao\s+)(.*)$/);
+  if (/^(se|quando)\s/.test(t) && /(dist[âa]ncia|obst[áa]culo|ultrass|cor)/.test(t)) {
+    const cond = mSe ? mSe[1] : t.replace(/^(se|quando)\s+/, '');
+    resto = mSe ? mSe[2] : '';
+    let params;
+    if (/\bcor\b/.test(cond)) params = { sensor: 'cor', cor: corNaFrase(cond) };
+    else params = { sensor: 'ultrassonico', operador: /(maior|livre|mais de)/.test(cond) ? 'maior' : 'menor', distancia: primeiroNumero(cond) };
+    const bloco = addBlockToContainer('se_entao', { parametros: params }, timelineContainer, 'voz');
+    alvo = bloco.querySelector('.if-body'); senaoAlvo = bloco.querySelector('.else-body'); criou = true;
+  } else if (/(repetir|repete|loop)/.test(t)) {
+    const vezes = primeiroNumero(t.match(/(?:repetir|repete|loop)\s*(\d+)?/)[0]);
+    resto = t.replace(/.*?(repetir|repete|loop)\s*(\d+)?\s*(vezes)?\s*[,:]?/, '');
+    const bloco = addBlockToContainer('repetir', { parametros: { vezes } }, timelineContainer, 'voz');
+    alvo = bloco.querySelector('.loop-body'); criou = true;
+  }
+
+  const partes = resto.split(/(?:senão|se não|senao)/);
+  let ok = processarClausulas(partes[0], alvo);
+  if (partes[1] && senaoAlvo) ok = processarClausulas(partes[1], senaoAlvo) || ok;
+  return criou || ok;
+}
+
+/* ── Voz OFFLINE ──────────────────────────────────────────────────────────
+   • O microfone só abre em endereço seguro (https:// ou localhost).
+   • O reconhecimento de voz do Chrome normalmente usa os servidores do Google (precisa de internet).
+     Em navegadores novos (Chrome 139+) dá para usar o pacote de voz LOCAL do aparelho:
+     o botão "Baixar voz offline" instala o pacote (internet só uma vez) e depois funciona sem rede.
+   • Sempre existe o campo "digitar comando", que usa exatamente a mesma interpretação e não depende de nada. */
+const vozModo = document.getElementById('voz-modo');
+const btnVozOff = document.getElementById('btn-voz-offline');
+const cmdInput = document.getElementById('cmd-text');
+const lnkSeguroMic = document.getElementById('lnk-seguro-mic');
+let vozLocal = false;
+
+function aplicarComando(frase, prefixo) {
+  voiceBox.textContent = `${prefixo} "${frase.toLowerCase()}"`;
+  if (!interpretarFala(frase)) {
+    voiceBox.textContent = 'Comando não reconhecido!';
+    setTimeout(() => { voiceBox.textContent = VOZ_DICA; }, 2500);
+    return false;
+  }
+  return true;
+}
+
+function enviarComandoTexto() {
+  const t = cmdInput.value.trim();
+  if (!t) return;
+  if (aplicarComando(t, 'Você digitou:')) cmdInput.value = '';
+}
+cmdInput.addEventListener('keydown', e => { if (e.key === 'Enter') enviarComandoTexto(); });
+
+async function mostrarLinkSeguroMic() {
+  const u = await obterUrlSegura();
+  if (u) { lnkSeguroMic.href = u; lnkSeguroMic.style.display = 'block'; }
+}
+
+async function prepararVozOffline() {
+  if (!SpeechRecognition || typeof SpeechRecognition.available !== 'function') {
+    vozModo.textContent = 'Sem internet? Use o campo de digitar.';
+    return;
+  }
+  try {
+    const st = await SpeechRecognition.available({ langs: ['pt-BR'], processLocally: true });
+    if (st === 'available') {
+      recognition.processLocally = true; vozLocal = true;
+      vozModo.textContent = '✅ Voz offline pronta (funciona sem internet)';
+    } else if (st === 'downloadable' || st === 'downloading') {
+      btnVozOff.style.display = '';
+      vozModo.textContent = 'Voz offline ainda não instalada. Sem internet? Use o campo de digitar.';
+    } else {
+      vozModo.textContent = 'Voz offline indisponível neste navegador. Sem internet? Use o campo de digitar.';
+    }
+  } catch (e) { vozModo.textContent = 'Sem internet? Use o campo de digitar.'; }
+}
+
+async function instalarVozOffline() {
+  btnVozOff.disabled = true; btnVozOff.textContent = 'Baixando...';
+  try {
+    await SpeechRecognition.install({ langs: ['pt-BR'], processLocally: true });
+    btnVozOff.style.display = 'none';
+    await prepararVozOffline();
+    showToast('✅ Voz offline instalada!', 3000);
+  } catch (e) {
+    btnVozOff.disabled = false; btnVozOff.textContent = '⬇ Baixar voz offline (precisa de internet uma vez)';
+    showToast('⚠️ Não consegui baixar a voz offline. Confira se há internet agora.', 5000);
+  }
+}
+
+if (SpeechRecognition) {
+  recognition = new SpeechRecognition();
+  recognition.lang = 'pt-BR'; recognition.interimResults = false; recognition.maxAlternatives = 1;
+  recognition.onstart = () => { isListening = true; micBtn.classList.add('listening'); voiceBox.textContent = 'Ouvindo...'; };
+  recognition.onerror = (ev) => {
+    isListening = false; micBtn.classList.remove('listening');
+    const e = ev && ev.error;
+    if (e === 'not-allowed' || e === 'service-not-allowed') {
+      if (!window.isSecureContext) { voiceBox.textContent = '🔒 O microfone só abre em endereço seguro (https).'; mostrarLinkSeguroMic(); }
+      else voiceBox.textContent = '🚫 Permita o microfone no navegador. Se já permitiu, o reconhecimento pode precisar de internet: digite o comando abaixo.';
+    } else if (e === 'network') {
+      voiceBox.textContent = '📴 Sem internet: o reconhecimento de voz do navegador precisa dela. Digite o comando abaixo ou instale a voz offline.';
+    } else if (e === 'no-speech') {
+      voiceBox.textContent = 'Não ouvi nada. Tente de novo!';
+    } else if (e === 'audio-capture') {
+      voiceBox.textContent = '🎤 Não achei o microfone neste aparelho.';
+    } else if (e === 'language-not-supported') {
+      recognition.processLocally = false; vozLocal = false;
+      voiceBox.textContent = 'Voz offline em português indisponível. Digite o comando abaixo.';
+    } else if (e !== 'aborted') {
+      voiceBox.textContent = `Erro no microfone (${e || 'desconhecido'}). Digite o comando abaixo.`;
+    }
+  };
+  recognition.onend = () => { isListening = false; micBtn.classList.remove('listening'); };
+  recognition.onresult = (ev) => { aplicarComando(ev.results[0][0].transcript, 'Você disse:'); };
+  micBtn.addEventListener('click', () => {
+    try { isListening ? recognition.stop() : recognition.start(); }
+    catch (e) { voiceBox.textContent = 'Não consegui ligar o microfone. Digite o comando abaixo.'; }
+  });
+  if (!window.isSecureContext) { voiceBox.textContent = '🔒 Para usar o microfone abra a versão segura (https).'; mostrarLinkSeguroMic(); }
+  prepararVozOffline();
+} else {
+  micBtn.addEventListener('click', () => showToast('⚠️ Este navegador não tem reconhecimento de voz. Digite o comando no campo abaixo.', 4000));
+  vozModo.textContent = 'Sem reconhecimento de voz aqui: use o campo de digitar.';
+}
+
+/* ══════════════ AÇÕES DO RODAPÉ ══════════════ */
+let payloadAtual = null;
+
+function handleClear() {
+  if (!confirm('Tem certeza que deseja limpar tudo?')) return;
+  document.querySelectorAll('#timeline-container > .block-card').forEach(c => c.remove());
+  updateUI(); showToast('🧹 Sequência limpa!');
+}
+
+function handleExecute() {
+  if (!currentSquad) { document.getElementById('squad-overlay').classList.add('show'); return; }
+
+  let vazio = false;
+  document.querySelectorAll('.block-card').forEach(card => {
+    card.querySelectorAll(':scope > .block-header .block-input').forEach(inp => {
+      const grupo = inp.closest('.fgroup');
+      if (grupo && grupo.style.display === 'none') return;      // campo escondido não conta
+      if (inp.value === '') { vazio = true; inp.classList.add('error'); }
+    });
+  });
+  if (vazio) { showToast('⚠️ Ops! Preencha os campos em vermelho!', 4000); return; }
+
+  const ast = readDOMtoAST(timelineContainer);
+  if (!ast.length) { showToast('⚠️ Adicione blocos primeiro!'); return; }
+
+  payloadAtual = { squad: currentSquad, acoes: ast };
+  document.getElementById('modal-payload').innerHTML = syntaxHighlight(JSON.stringify(payloadAtual, null, 2));
+  document.getElementById('modal-overlay').classList.add('show');
+}
+
+function closeModal() { document.getElementById('modal-overlay').classList.remove('show'); }
+
+async function sendToRobot() {
+  if (!payloadAtual) return;
+  closeModal();
+  showToast(`📡 Enviando código do ${currentSquad}...`);
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/executar`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payloadAtual)
+    });
+    const r = await res.json();
+    if (r.status === 'sucesso') {
+      showToast(r.acertou === true ? '🎉 Desafio cumprido! Veja o que a Léia achou.' : `✅ Enviado! Escolha a cor ${squadCor} no robô e aperte o botão 2.`, 5000);
+    }
+    await buscarFeedbacks();       // a mensagem humanizada aparece (e é falada) na hora
+    buscarAula();
+  } catch (e) {
+    showToast('❌ Servidor offline! Confira se o PC está ligado e na mesma rede.', 5000);
+  }
+}
+
+function handleStop() {
+  showToast('🛑 Parada de emergência acionada!');
+
+  fetch(`${BACKEND_URL}/parar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ squad: currentSquad }) }).catch(() => {});
+}
+
+function syntaxHighlight(json) {
+  json = json.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return json.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g, (m) => {
+    let cls = 'num';
+    if (/^"/.test(m)) cls = /:$/.test(m) ? 'key' : 'str';
+    else if (/true|false/.test(m)) cls = 'kw';
+    else if (/null/.test(m)) cls = 'null';
+    return `<span class="${cls}">${m}</span>`;
+  });
+}
+
+/* ══════════════ DESAFIO ATIVO (professor -> alunos) ══════════════ */
+let aulaVersaoVista = -1, aulaAtual = null;
+const dpOverlay = document.getElementById('desafio-overlay');
+
+function preencherPopup(a) {
+  const livre = a.modo === 'livre';
+  document.getElementById('dp-kicker').textContent = livre ? '🆓 Modo livre!' : '🎯 Novo desafio!';
+  document.getElementById('dp-turma').textContent = a.turma ? `${a.turma} · Prof. ${a.professor || ''}` : '';
+  document.getElementById('dp-title').textContent = a.titulo || '';
+  document.getElementById('dp-desc').textContent = a.descricao || '';
+  const tags = document.getElementById('dp-tags'); tags.innerHTML = '';
+  (a.tema || []).forEach(t => { const x = document.createElement('span'); x.className = 'dp-tag'; x.textContent = t; tags.appendChild(x); });
+}
+
+function atualizarBarraDesafio() {
+  const a = aulaAtual, bar = document.getElementById('desafio-bar');
+  const ok = document.getElementById('db-ok');
+  if (!a || !a.ativa) {
+    bar.className = 'desafio-bar espera';
+    document.getElementById('db-ico').textContent = '🆓';
+    document.getElementById('db-title').textContent = 'Modo livre';
+    document.getElementById('db-desc').textContent = 'Nenhum desafio ativo: monte o que quiser!';
+    document.getElementById('db-btn').style.display = 'none'; ok.classList.remove('show');
+    return;
+  }
+  document.getElementById('db-btn').style.display = '';
+  bar.className = 'desafio-bar ' + (a.modo === 'livre' ? 'livre' : 'desafio');
+  document.getElementById('db-ico').textContent = a.modo === 'livre' ? '🆓' : '🎯';
+  document.getElementById('db-title').textContent = (a.modo === 'livre' ? '' : 'Desafio: ') + a.titulo;
+  document.getElementById('db-desc').textContent = a.descricao;
+  ok.classList.toggle('show', a.modo === 'desafio' && !!a.concluido);
+}
+
+function mostrarPopupDesafio(a) { preencherPopup(a); dpOverlay.classList.add('show'); }
+function fecharDesafio() { dpOverlay.classList.remove('show'); }
+function reabrirDesafio() { if (aulaAtual && aulaAtual.ativa) mostrarPopupDesafio(aulaAtual); }
+
+async function buscarAula() {
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/aula?squad=${squadCor}`, { cache: 'no-store' });
+    const a = await res.json();
+    aulaAtual = a; atualizarBarraDesafio();
+    if (a.versao !== aulaVersaoVista) {
+      const primeira = aulaVersaoVista === -1;
+      aulaVersaoVista = a.versao;
+      if (a.ativa) mostrarPopupDesafio(a);
+      else if (!primeira) { fecharDesafio(); showToast('🏁 A atividade terminou. Vocês continuam no modo livre!', 5000); }
+    }
+  } catch (e) { /* servidor fora do ar: tenta no próximo ciclo */ }
+}
+
+/* ══════════════ INÍCIO ══════════════ */
+// Solicita a lista cedo. A leitura consulta a lista atual a cada feedback.
+window.speechSynthesis?.getVoices();
+
+window.addEventListener('DOMContentLoaded', () => {
+  if (typeof Sortable === 'undefined') showToast('⚠️ Faltou o arquivo Sortable.min.js na pasta do servidor: arrastar blocos não vai funcionar.', 8000);
+  initQR();
+  updateUI();
+  pintarOffline();
+  atualizarSensores();
+  setInterval(atualizarSensores, 500);     // sensores em tempo real
+  setInterval(buscarFeedbacks, 1500);      // feedbacks humanizados
+  buscarAula();
+  setInterval(buscarAula, 2000);           // desafio ativo (popup para todos)
+});
+</script>
+</body>
+</html>

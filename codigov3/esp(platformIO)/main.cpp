@@ -1,0 +1,767 @@
+// =========================================================================
+//  LeiaLab - Robô ESP32 de baixo custo (versão Arduino)
+//  O ESP32 só RECEBE o programa (JSON) do servidor, ANALISA e EXECUTA.
+//  Botão 1 / Botão 3 trocam a equipe (cor do LED), Botão 2 confirma e executa.
+//  Blocos: andar, girar, repetir, se/senão, ultrassônico, sensor de cor,
+//          intervalo (esperar N segundos) e parar (encerra o programa).
+//  Entre um bloco e outro o robô espera PAUSA_ENTRE_BLOCOS_MS (2 s).
+//  Novidade: avisa o servidor quando a cor esperada não é achada ou quando o
+//  ultrassônico espera uma distância que nunca acontece (feedback didático).
+// =========================================================================
+#include <Arduino.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+
+// =========================================================================
+//  REDE E SERVIDOR
+// =========================================================================
+const char* WIFI_SSID    = "motog84";
+const char* WIFI_PASS    = "gustavo20";
+const char* SERVIDOR_URL = "http://192.168.34.180:5000";
+
+// =========================================================================
+//  PINOS (ligações da PCB)
+// =========================================================================
+// ---- Ponte H L293D (motores TT amarelos) -------------------------------
+const int EN_MOTORES = 23;   // D23 -> EN1 / EN2 (habilita os dois lados, interligados)
+const int IN1 = 22;          // D22 -> IN1 (motor ESQUERDO, sentido 1)
+const int IN2 = 21;          // D21 -> IN2 (motor ESQUERDO, sentido 2)
+const int IN3 = 32;          // D32 -> IN3 (motor DIREITO,  sentido 1)
+const int IN4 = 19;          // D19 -> IN4 (motor DIREITO,  sentido 2)
+// OUT1/OUT2 -> terminais do motor ESQUERDO | OUT3/OUT4 -> terminais do motor DIREITO
+// +V (pino 16) -> 5V (VIN do ESP32) | +Vmotor (pino 8) -> + da bateria | 0V -> GND comum
+
+// ---- Sensor de cor TCS3200 -----------------------------------------------
+const int COR_S0  = 33;      // D33 -> S0  (seleção de frequência)
+const int COR_S1  = 25;      // D25 -> S1  (seleção de frequência)
+const int COR_S2  = 17;      // TX2 (GPIO17) -> S2 (seleção do filtro de cor)
+const int COR_S3  = 5;       // D5  -> S3  (seleção do filtro de cor)
+const int COR_OUT = 16;      // RX2 (GPIO16) -> OUT (frequência de saída do sensor)
+
+// ---- Sensor ultrassônico --------------------------------------------------
+const int US_TRIG = 27;      // D27 -> Trig (dispara o pulso)
+const int US_ECHO = 26;      // D26 -> Echo (lê o eco)
+
+// ---- Botões (INPUT_PULLUP: apertado = LOW) --------------------------------
+const int BTN1 = 13;         // D13 -> Botão 1 (equipe seguinte)
+const int BTN2 = 12;         // D12 -> Botão 2 (confirma e executa)
+const int BTN3 = 14;         // D14 -> Botão 3 (equipe anterior)
+
+// ---- LED RGB ---------------------------------------------------------------
+const int LED_R = 15;        // D15 -> canal Vermelho
+const int LED_G = 2;         // D2  -> canal Verde
+const int LED_B = 4;         // D4  -> canal Azul
+const bool ANODO_COMUM = false;
+
+// =========================================================================
+//  CALIBRAÇÃO
+// =========================================================================
+int VEL_RETA_ESQ = 165;
+int VEL_RETA_DIR = 165;
+int VEL_GIRO_ESQ = 245;
+int VEL_GIRO_DIR = 220;
+
+const int KICK_PWM = 230;
+const int KICK_MS  = 60;
+
+float CM_POR_SEGUNDO    = 12.0;
+float GRAUS_POR_SEGUNDO = 120.0;
+
+const bool     DEBUG_COR         = true;
+const uint32_t COR_LIMITE_ESCURO = 4500;
+const float    COR_DOMINANCIA    = 0.95;
+const float    FATOR_VERMELHO    = 1.95;
+const float    FATOR_AZUL        = 1.15;
+
+const unsigned long PAUSA_ENTRE_BLOCOS_MS = 2000;   // pausa ENTRE um bloco e o próximo (2 s)
+const float         MAX_ESPERA_S          = 60.0;   // limite do bloco Intervalo
+const unsigned long DEBOUNCE_MS           = 220;
+const unsigned long TELEMETRIA_MS         = 500;
+const uint16_t      HTTP_TIMEOUT_MS       = 2000;
+const int           MAX_NIVEL             = 6;
+
+// =========================================================================
+//  PWM compatível com arduino-esp32 2.x e 3.x
+// =========================================================================
+const int PWM_FREQ_MOTOR = 2000;
+const int PWM_FREQ_LED   = 5000;
+const int CH_IN1 = 0, CH_IN2 = 1, CH_IN3 = 2, CH_IN4 = 3;
+const int CH_R = 4, CH_G = 5, CH_B = 6;
+
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  inline void pwmIniciar(int pino, int canal, int freq) { ledcAttach(pino, freq, 8); }
+  inline void pwmEscrever(int pino, int canal, int duty) { ledcWrite(pino, duty); }
+#else
+  inline void pwmIniciar(int pino, int canal, int freq) { ledcSetup(canal, freq, 8); ledcAttachPin(pino, canal); }
+  inline void pwmEscrever(int pino, int canal, int duty) { ledcWrite(canal, duty); }
+#endif
+
+// =========================================================================
+//  EQUIPES
+// =========================================================================
+struct Equipe {
+  const char* nome;
+  uint8_t r, g, b;
+};
+
+const Equipe EQUIPES[] = {
+  {"vermelho", 90,  0,  0},
+  {"verde",     0, 90,  0},
+  {"azul",      0,  0, 90}
+};
+const int TOTAL_EQUIPES = 3;
+int equipeAtual = 0;
+
+// =========================================================================
+//  ESTADO
+// =========================================================================
+bool executando = false;
+bool abortar = false;
+const char* motivoAbort = "";
+unsigned long ultimoClique = 0;
+unsigned long ultimaTelemetria = 0;
+unsigned long ultimaReconexao = 0;
+bool motoresParados = true;
+JsonDocument programaDoc;
+int programaIdAtual = -1;
+String equipeProgramaSalvo = "";
+bool novoProgramaDisponivel = false;
+bool paradoPorBloco = false;          // o bloco PARAR foi executado
+bool primeiroBlocoDaExecucao = true; // o 1º bloco não espera os 2 s de pausa
+bool avisouCorNaoAchada = false;    // evita repetir o aviso a cada volta do modo contínuo
+bool avisouDistNaoVista = false;
+
+// =========================================================================
+//  LED
+// =========================================================================
+uint8_t ultimoLedR = 0, ultimoLedG = 0, ultimoLedB = 0;
+
+void definirCorRGB(uint8_t r, uint8_t g, uint8_t b) {
+  ultimoLedR = r;
+  ultimoLedG = g;
+  ultimoLedB = b;
+  if (ANODO_COMUM) { r = 255 - r; g = 255 - g; b = 255 - b; }
+  pwmEscrever(LED_R, CH_R, r);
+  pwmEscrever(LED_G, CH_G, g);
+  pwmEscrever(LED_B, CH_B, b);
+}
+
+void apagarLED() { definirCorRGB(0, 0, 0); }
+
+void mostrarEquipeAtual() {
+  definirCorRGB(EQUIPES[equipeAtual].r, EQUIPES[equipeAtual].g, EQUIPES[equipeAtual].b);
+}
+
+void piscarLED(uint8_t r, uint8_t g, uint8_t b, int vezes, int ms) {
+  for (int i = 0; i < vezes; i++) {
+    definirCorRGB(r, g, b);  delay(ms);
+    apagarLED();             delay(ms);
+  }
+}
+
+// =========================================================================
+//  MOTORES
+// =========================================================================
+void escreverMotores(int in1, int in2, int in3, int in4) {
+  pwmEscrever(IN1, CH_IN1, in1);
+  pwmEscrever(IN2, CH_IN2, in2);
+  pwmEscrever(IN3, CH_IN3, in3);
+  pwmEscrever(IN4, CH_IN4, in4);
+}
+
+void parar() {
+  escreverMotores(0, 0, 0, 0);
+  digitalWrite(EN_MOTORES, LOW);
+  motoresParados = true;
+}
+
+void movimentar(int in1, int in2, int in3, int in4) {
+  digitalWrite(EN_MOTORES, HIGH);
+  if (motoresParados) {
+    escreverMotores(in1 ? KICK_PWM : 0, in2 ? KICK_PWM : 0,
+                    in3 ? KICK_PWM : 0, in4 ? KICK_PWM : 0);
+    delay(KICK_MS);
+  }
+  escreverMotores(in1, in2, in3, in4);
+  motoresParados = false;
+}
+
+void frente()   { movimentar(0, VEL_RETA_ESQ, 0, VEL_RETA_DIR); }
+void tras()     { movimentar(VEL_RETA_ESQ, 0, VEL_RETA_DIR, 0); }
+void esquerda() { movimentar(VEL_GIRO_ESQ, 0, 0, VEL_GIRO_DIR); }
+void direita()  { movimentar(0, VEL_GIRO_ESQ, VEL_GIRO_DIR, 0); }
+
+// =========================================================================
+//  SENSOR ULTRASSÔNICO
+// =========================================================================
+float lerDistanciaCm() {
+  digitalWrite(US_TRIG, LOW);
+  delayMicroseconds(3);
+  digitalWrite(US_TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(US_TRIG, LOW);
+  unsigned long duracao = pulseIn(US_ECHO, HIGH, 25000);
+  if (duracao == 0) return -1;
+  return duracao * 0.0343f / 2.0f;
+}
+
+float distanciaFiltrada() {
+  float v[3];
+  for (int i = 0; i < 3; i++) {
+    v[i] = lerDistanciaCm();
+    if (i < 2) delay(8);
+  }
+  if (v[0] > v[1]) { float t = v[0]; v[0] = v[1]; v[1] = t; }
+  if (v[1] > v[2]) { float t = v[1]; v[1] = v[2]; v[2] = t; }
+  if (v[0] > v[1]) { float t = v[0]; v[0] = v[1]; v[1] = t; }
+  return v[1];
+}
+
+float distanciaParaComparar() {
+  float d = distanciaFiltrada();
+  return (d < 0) ? 999.0f : d;
+}
+
+// =========================================================================
+//  SENSOR DE COR (TCS3200)
+// =========================================================================
+uint32_t lerFiltroCor(bool s2, bool s3) {
+  digitalWrite(COR_S2, s2);
+  digitalWrite(COR_S3, s3);
+  delay(10);
+  uint32_t p = pulseIn(COR_OUT, LOW, 25000);
+  return (p == 0) ? 25000 : p;
+}
+
+const char* lerCor(uint32_t &r, uint32_t &g, uint32_t &b) {
+  // Apaga o LED RGB durante a leitura (~32 ms) para evitar interferência
+  uint8_t prevR = ultimoLedR, prevG = ultimoLedG, prevB = ultimoLedB;
+  apagarLED();
+  delay(2);
+
+  digitalWrite(COR_S0, HIGH);
+  digitalWrite(COR_S1, LOW);
+
+  r = lerFiltroCor(LOW,  LOW);    // filtro vermelho
+  g = lerFiltroCor(HIGH, HIGH);   // filtro verde
+  b = lerFiltroCor(LOW,  HIGH);   // filtro azul
+
+  // Restaura imediatamente a cor da equipe no LED RGB
+  definirCorRGB(prevR, prevG, prevB);
+
+  uint32_t rCal = (uint32_t)(r * FATOR_VERMELHO);
+  uint32_t bCal = (uint32_t)(b * FATOR_AZUL);
+
+  const char* resultado = "nenhuma";
+  uint32_t menor = min(rCal, min(g, bCal));
+
+  if (menor <= COR_LIMITE_ESCURO) {
+    if      (rCal < g * COR_DOMINANCIA && rCal < bCal * COR_DOMINANCIA) resultado = "vermelho";
+    else if (g < rCal * COR_DOMINANCIA && g < bCal * COR_DOMINANCIA)    resultado = "verde";
+    else if (bCal < rCal * COR_DOMINANCIA && bCal < g * COR_DOMINANCIA) resultado = "azul";
+  }
+
+  if (DEBUG_COR) {
+    Serial.printf("[COR] bruto=(%lu, %lu, %lu) | cal=(R:%lu G:%lu B:%lu) -> %s\n",
+                  (unsigned long)r, (unsigned long)g, (unsigned long)b,
+                  (unsigned long)rCal, (unsigned long)g, (unsigned long)bCal,
+                  resultado);
+  }
+
+  return resultado;
+}
+
+const char* lerCor() {
+  uint32_t r, g, b;
+  return lerCor(r, g, b);
+}
+
+// =========================================================================
+//  COMUNICAÇÃO COM O SERVIDOR
+// =========================================================================
+bool postJson(const char* caminho, const String& corpo, JsonDocument* resposta) {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  HTTPClient http;
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(HTTP_TIMEOUT_MS);
+  http.begin(String(SERVIDOR_URL) + caminho);
+  http.addHeader("Content-Type", "application/json");
+  int codigo = http.POST(corpo);
+  bool ok = (codigo == 200);
+  if (ok && resposta) deserializeJson(*resposta, http.getString());
+  http.end();
+  return ok;
+}
+
+void enviarEvento(const char* evento) {
+  JsonDocument doc;
+  doc["equipe"] = EQUIPES[equipeAtual].nome;
+  doc["evento"] = evento;
+  doc["detalhe"] = motivoAbort;
+  String corpo;
+  serializeJson(doc, corpo);
+  postJson("/api/esp/evento", corpo, nullptr);
+}
+
+void enviarEventoDetalhe(const char* evento, const char* detalhe) {
+  JsonDocument doc;
+  doc["equipe"] = EQUIPES[equipeAtual].nome;
+  doc["evento"] = evento;
+  doc["detalhe"] = detalhe;
+  String corpo;
+  serializeJson(doc, corpo);
+  postJson("/api/esp/evento", corpo, nullptr);
+}
+
+void enviarTelemetria() {
+  float dist = distanciaFiltrada();
+  uint32_t r, g, b;
+  const char* cor = lerCor(r, g, b);
+
+  JsonDocument doc;
+  doc["equipe"] = EQUIPES[equipeAtual].nome;
+  doc["estado"] = executando ? "executando" : "ocioso";
+  if (dist < 0) doc["dist"] = nullptr; else doc["dist"] = ((int)(dist * 10)) / 10.0;
+  doc["cor"] = cor;
+  doc["r"] = r; doc["g"] = g; doc["b"] = b;
+  String corpo;
+  serializeJson(doc, corpo);
+
+  JsonDocument resp;
+  if (postJson("/api/esp/telemetria", corpo, &resp)) {
+    bool pedirParar = resp["parar"] | false;
+    if (pedirParar && executando) {
+      abortar = true;
+      motivoAbort = "botao parar na tela";
+    }
+    int idServidor = resp["prog_id"] | -1;
+    if (executando && idServidor > 0 && programaIdAtual > 0 && idServidor != programaIdAtual) {
+      novoProgramaDisponivel = true;
+      abortar = true;
+      motivoAbort = "novo programa";
+    }
+  }
+}
+
+void servicoRede() {
+  unsigned long agora = millis();
+  if (WiFi.status() != WL_CONNECTED) {
+    if (agora - ultimaReconexao > 5000) {
+      ultimaReconexao = agora;
+      Serial.println("Wi-Fi caiu, reconectando...");
+      WiFi.reconnect();
+    }
+    return;
+  }
+  if (agora - ultimaTelemetria >= TELEMETRIA_MS) {
+    ultimaTelemetria = agora;
+    enviarTelemetria();
+  }
+}
+
+int buscarPrograma() {
+  String eqNome = EQUIPES[equipeAtual].nome;
+  bool temSalvo = (equipeProgramaSalvo == eqNome && programaDoc["programa"].as<JsonArrayConst>().size() > 0);
+
+  if (WiFi.status() != WL_CONNECTED) return temSalvo ? 1 : -1;
+
+  HTTPClient http;
+  http.setConnectTimeout(3000);
+  http.setTimeout(5000);
+  String url = String(SERVIDOR_URL) + "/pegar/" + eqNome;
+  Serial.print("Consultando: "); Serial.println(url);
+  http.begin(url);
+  int codigo = http.GET();
+  if (codigo != 200) {
+    Serial.print("Erro HTTP: "); Serial.println(codigo);
+    http.end();
+    return temSalvo ? 1 : -1;
+  }
+  String corpo = http.getString();
+  http.end();
+
+  JsonDocument novoDoc;
+  DeserializationError erro = deserializeJson(novoDoc, corpo);
+  if (erro) {
+    Serial.print("JSON invalido: "); Serial.println(erro.c_str());
+    return temSalvo ? 1 : -1;
+  }
+  JsonArrayConst prog = novoDoc["programa"].as<JsonArrayConst>();
+  if (prog.isNull() || prog.size() == 0) return 0;
+
+  programaDoc = novoDoc;
+  programaIdAtual = programaDoc["id"] | 0;
+  equipeProgramaSalvo = eqNome;
+  novoProgramaDisponivel = false;
+  return 1;
+}
+
+// =========================================================================
+//  BOTÕES E PARADA DE SEGURANÇA
+// =========================================================================
+bool algumBotaoApertado() {
+  return digitalRead(BTN1) == LOW || digitalRead(BTN2) == LOW || digitalRead(BTN3) == LOW;
+}
+
+void aguardarSoltarBotoes() {
+  while (algumBotaoApertado()) delay(10);
+  delay(80);
+}
+
+bool deveAbortar() {
+  if (abortar) return true;
+  if (algumBotaoApertado()) {
+    abortar = true;
+    motivoAbort = "botao do robo";
+    return true;
+  }
+  servicoRede();
+  return abortar;
+}
+
+bool esperarMs(unsigned long ms) {
+  unsigned long ini = millis();
+  while (millis() - ini < ms) {
+    if (deveAbortar()) return false;
+    delay(5);
+  }
+  return !abortar;
+}
+
+// =========================================================================
+//  INTERPRETADOR DOS BLOCOS
+// =========================================================================
+bool executarBlocos(JsonArrayConst blocos, int nivel);
+
+bool blocoAndar(JsonObjectConst b) {
+  const char* dir = b["d"] | "frente";
+  float cm = b["cm"] | 0.0f;
+  unsigned long ms = (unsigned long)(cm / CM_POR_SEGUNDO * 1000.0f);
+  ms = constrain(ms, 100UL, 20000UL);
+  Serial.printf("ANDAR %s %.0f cm (%lu ms)\n", dir, cm, ms);
+
+  if (strcmp(dir, "tras") == 0) tras(); else frente();
+  bool ok = esperarMs(ms);
+  parar();
+  return ok;
+}
+
+bool blocoGirar(JsonObjectConst b) {
+  const char* dir = b["d"] | "direita";
+  float graus = b["g"] | 0.0f;
+  unsigned long ms = (unsigned long)(graus / GRAUS_POR_SEGUNDO * 1000.0f);
+  ms = constrain(ms, 100UL, 6000UL);
+  Serial.printf("GIRAR %s %.0f graus (%lu ms)\n", dir, graus, ms);
+
+  if (strcmp(dir, "esquerda") == 0) esquerda(); else direita();
+  bool ok = esperarMs(ms);
+  parar();
+  return ok;
+}
+
+bool blocoRepetir(JsonObjectConst b, int nivel) {
+  int vezes = constrain((int)(b["n"] | 1), 1, 50);
+  Serial.printf("REPETIR %d vezes\n", vezes);
+  for (int i = 0; i < vezes; i++) {
+    if (!executarBlocos(b["c"].as<JsonArrayConst>(), nivel + 1)) return false;
+  }
+  return true;
+}
+
+bool compararDistancia(const char* op, float v) {
+  float d = distanciaParaComparar();
+  return (op[0] == '<') ? (d < v) : (d > v);
+}
+
+bool blocoSe(JsonObjectConst b, int nivel) {
+  const char* sensor = b["s"] | "dist";
+  bool condicao = false;
+  if (strcmp(sensor, "cor") == 0) {
+    const char* esperada = b["v"] | "nenhuma";
+    const char* lida = lerCor();
+    condicao = (strcmp(lida, esperada) == 0);
+    Serial.printf("SE cor == %s ? lida=%s -> %s\n", esperada, lida, condicao ? "SIM" : "NAO");
+  } else {
+    const char* op = b["op"] | "<";
+    float v = b["v"] | 20.0f;
+    condicao = compararDistancia(op, v);
+    Serial.printf("SE distancia %s %.0f ? -> %s\n", op, v, condicao ? "SIM" : "NAO");
+  }
+  JsonArrayConst caminho = condicao ? b["c"].as<JsonArrayConst>() : b["e"].as<JsonArrayConst>();
+  return executarBlocos(caminho, nivel + 1);
+}
+
+bool blocoEsperarDistancia(JsonObjectConst b) {
+  const char* op = b["op"] | "<";
+  float v = b["v"] | 20.0f;
+  float seg = b["seg"] | 5.0f;
+  Serial.printf("ULTRASSONICO esperar distancia %s %.0f por ate %.0f s\n", op, v, seg);
+  unsigned long limite = millis() + (unsigned long)(seg * 1000);
+  while (millis() < limite) {
+    if (deveAbortar()) return false;
+    if (compararDistancia(op, v)) { Serial.println("  condicao atingida"); return true; }
+    if (!esperarMs(30)) return false;
+  }
+  Serial.println("  tempo esgotado");
+  if (!avisouDistNaoVista) {
+    avisouDistNaoVista = true;
+    char det[16];
+    snprintf(det, sizeof(det), "%s%d", op, (int)v);
+    enviarEventoDetalhe("obstaculo_nao_visto", det);
+  }
+  return true;
+}
+
+bool blocoEsperarCor(JsonObjectConst b) {
+  const char* esperada = b["v"] | "nenhuma";
+  float seg = b["seg"] | 5.0f;
+  Serial.printf("COR esperar %s por ate %.0f s\n", esperada, seg);
+  unsigned long limite = millis() + (unsigned long)(seg * 1000);
+  while (millis() < limite) {
+    if (deveAbortar()) return false;
+    if (strcmp(lerCor(), esperada) == 0) { Serial.println("  cor lida"); return true; }
+    if (!esperarMs(30)) return false;
+  }
+  Serial.println("  tempo esgotado");
+  if (!avisouCorNaoAchada) {
+    avisouCorNaoAchada = true;
+    enviarEventoDetalhe("cor_nao_achada", esperada);
+  }
+  return true;
+}
+
+// ---- Bloco INTERVALO: o robô fica parado esperando N segundos ------------------
+bool blocoIntervalo(JsonObjectConst b) {
+  float seg = b["seg"] | 1.0f;
+  seg = constrain(seg, 0.1f, MAX_ESPERA_S);
+  Serial.printf("INTERVALO %.1f s\n", seg);
+  parar();
+  return esperarMs((unsigned long)(seg * 1000.0f));
+}
+
+// ---- Bloco PARAR: desliga os motores e ENCERRA o programa -----------------------
+// (dentro de um Se / Senão ou Repetir ele também encerra tudo, até no modo contínuo)
+bool blocoParar() {
+  Serial.println("PARAR (bloco): encerrando o programa");
+  parar();
+  paradoPorBloco = true;
+  abortar = true;
+  motivoAbort = "bloco parar";
+  return false;
+}
+
+bool executarBlocos(JsonArrayConst blocos, int nivel) {
+  if (nivel > MAX_NIVEL) return true;
+  for (JsonObjectConst b : blocos) {
+    if (deveAbortar()) return false;
+    const char* tipo = b["t"] | "";
+    bool ok = true;
+
+    // Pausa de 2 s ENTRE blocos (Repetir e Parar não contam: quem pausa são os blocos de dentro)
+    bool blocoDeAcao = strcmp(tipo, "andar") == 0 || strcmp(tipo, "girar") == 0 ||
+                       strcmp(tipo, "se")    == 0 || strcmp(tipo, "dist")  == 0 ||
+                       strcmp(tipo, "cor")   == 0 || strcmp(tipo, "espera") == 0;
+    if (blocoDeAcao) {
+      if (!primeiroBlocoDaExecucao) {
+        Serial.printf("  (pausa de %lu ms entre blocos)\n", PAUSA_ENTRE_BLOCOS_MS);
+        if (!esperarMs(PAUSA_ENTRE_BLOCOS_MS)) return false;
+      }
+      primeiroBlocoDaExecucao = false;
+    }
+
+    if      (strcmp(tipo, "andar")   == 0) ok = blocoAndar(b);
+    else if (strcmp(tipo, "girar")   == 0) ok = blocoGirar(b);
+    else if (strcmp(tipo, "repetir") == 0) ok = blocoRepetir(b, nivel);
+    else if (strcmp(tipo, "se")      == 0) ok = blocoSe(b, nivel);
+    else if (strcmp(tipo, "dist")    == 0) ok = blocoEsperarDistancia(b);
+    else if (strcmp(tipo, "cor")     == 0) ok = blocoEsperarCor(b);
+    else if (strcmp(tipo, "espera")  == 0) ok = blocoIntervalo(b);
+    else if (strcmp(tipo, "parar")   == 0) ok = blocoParar();
+    else { Serial.print("Bloco desconhecido ignorado: "); Serial.println(tipo); }
+
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// =========================================================================
+//  FLUXO DO BOTÃO 2: buscar o programa da equipe e executar
+// =========================================================================
+bool temBlocoCondicao(JsonArrayConst blocos) {
+  for (JsonObjectConst b : blocos) {
+    const char* tipo = b["t"] | "";
+    if (strcmp(tipo, "se") == 0) return true;
+    if (strcmp(tipo, "repetir") == 0) {
+      if (temBlocoCondicao(b["c"].as<JsonArrayConst>())) return true;
+    }
+  }
+  return false;
+}
+
+void confirmarEExecutar() {
+  Serial.printf("\n=== Equipe %s confirmada ===\n", EQUIPES[equipeAtual].nome);
+
+  piscarLED(0, 90, 0, 2, 150);
+  aguardarSoltarBotoes();
+
+  while (true) {
+    int resultado = buscarPrograma();
+    if (resultado < 0) {
+      Serial.println("Nao consegui falar com o servidor.");
+      piscarLED(90, 90, 90, 4, 120);
+      break;
+    } else if (resultado == 0) {
+      Serial.println("Nenhum programa enviado ainda por esta equipe.");
+      enviarEvento("vazio");
+      piscarLED(90, 90, 90, 2, 300);
+      break;
+    }
+
+    mostrarEquipeAtual();
+    executando = true;
+    abortar = false;
+    novoProgramaDisponivel = false;
+    paradoPorBloco = false;
+    primeiroBlocoDaExecucao = true;
+    motivoAbort = "";
+    avisouCorNaoAchada = false;
+    avisouDistNaoVista = false;
+    enviarEvento("inicio");
+
+    JsonArrayConst prog = programaDoc["programa"].as<JsonArrayConst>();
+    bool modoContinuo = temBlocoCondicao(prog);
+    bool concluiu = true;
+
+    if (modoContinuo) {
+      Serial.println("Modo continuo ativo: monitorando condicoes ate novo programa ou parada...");
+      while (!deveAbortar()) {
+        if (!executarBlocos(prog, 0)) {
+          concluiu = false;
+          break;
+        }
+        if (!esperarMs(30)) {
+          concluiu = false;
+          break;
+        }
+      }
+      if (abortar) concluiu = false;
+    } else {
+      concluiu = executarBlocos(prog, 0);
+    }
+
+    parar();
+    executando = false;
+
+    if (novoProgramaDisponivel) {
+      Serial.println("=== NOVO PROGRAMA RECEBIDO! ATUALIZANDO... ===");
+      piscarLED(0, 90, 90, 2, 100);
+      continue;
+    }
+
+    if (paradoPorBloco) {
+      Serial.println("=== PROGRAMA ENCERRADO PELO BLOCO PARAR ===");
+      enviarEvento("parou_bloco");
+      piscarLED(90, 0, 0, 3, 150);
+    } else if (concluiu) {
+      Serial.println("=== SEQUENCIA FINALIZADA ===");
+      enviarEvento("fim");
+      piscarLED(0, 90, 0, 3, 150);
+    } else {
+      Serial.print("=== PARADO: "); Serial.print(motivoAbort); Serial.println(" ===");
+      enviarEvento("abortado");
+      piscarLED(90, 90, 90, 3, 150);
+    }
+    aguardarSoltarBotoes();
+    break;
+  }
+
+  ultimoClique = millis();
+  mostrarEquipeAtual();
+}
+
+// =========================================================================
+//  SETUP / LOOP
+// =========================================================================
+void setup() {
+  Serial.begin(115200);
+
+  // Motores
+  pinMode(EN_MOTORES, OUTPUT);
+  pwmIniciar(IN1, CH_IN1, PWM_FREQ_MOTOR);
+  pwmIniciar(IN2, CH_IN2, PWM_FREQ_MOTOR);
+  pwmIniciar(IN3, CH_IN3, PWM_FREQ_MOTOR);
+  pwmIniciar(IN4, CH_IN4, PWM_FREQ_MOTOR);
+  parar();
+
+  // LED RGB
+  pwmIniciar(LED_R, CH_R, PWM_FREQ_LED);
+  pwmIniciar(LED_G, CH_G, PWM_FREQ_LED);
+  pwmIniciar(LED_B, CH_B, PWM_FREQ_LED);
+  apagarLED();
+
+  // Botões
+  pinMode(BTN1, INPUT_PULLUP);
+  pinMode(BTN2, INPUT_PULLUP);
+  pinMode(BTN3, INPUT_PULLUP);
+
+  // Ultrassônico
+  pinMode(US_TRIG, OUTPUT);
+  pinMode(US_ECHO, INPUT);
+  digitalWrite(US_TRIG, LOW);
+
+  // Sensor de cor
+  pinMode(COR_S0, OUTPUT);
+  pinMode(COR_S1, OUTPUT);
+  pinMode(COR_S2, OUTPUT);
+  pinMode(COR_S3, OUTPUT);
+  pinMode(COR_OUT, INPUT);
+  digitalWrite(COR_S0, HIGH);
+  digitalWrite(COR_S1, LOW);
+
+  // Wi-Fi
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setTxPower(WIFI_POWER_11dBm);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  Serial.print("Conectando em ");
+  Serial.print(WIFI_SSID);
+  bool luz = false;
+  while (WiFi.status() != WL_CONNECTED) {
+    luz = !luz;
+    if (luz) definirCorRGB(90, 90, 90); else apagarLED();
+    delay(400);
+    Serial.print(".");
+  }
+  Serial.println("\nConectado! IP do ESP32: " + WiFi.localIP().toString());
+  Serial.println("Servidor: " + String(SERVIDOR_URL));
+
+  piscarLED(0, 90, 0, 2, 150);
+  mostrarEquipeAtual();
+  Serial.printf("Equipe selecionada: %s\n", EQUIPES[equipeAtual].nome);
+}
+
+void loop() {
+  servicoRede();
+
+  unsigned long agora = millis();
+  if (agora - ultimoClique > DEBOUNCE_MS) {
+    if (digitalRead(BTN1) == LOW) {
+      ultimoClique = agora;
+      equipeAtual = (equipeAtual + 1) % TOTAL_EQUIPES;
+      mostrarEquipeAtual();
+      Serial.printf("Equipe selecionada: %s\n", EQUIPES[equipeAtual].nome);
+    }
+    else if (digitalRead(BTN3) == LOW) {
+      ultimoClique = agora;
+      equipeAtual = (equipeAtual - 1 + TOTAL_EQUIPES) % TOTAL_EQUIPES;
+      mostrarEquipeAtual();
+      Serial.printf("Equipe selecionada: %s\n", EQUIPES[equipeAtual].nome);
+    }
+    else if (digitalRead(BTN2) == LOW) {
+      ultimoClique = agora;
+      confirmarEExecutar();
+    }
+  }
+}
