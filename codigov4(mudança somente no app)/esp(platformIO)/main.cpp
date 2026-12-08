@@ -52,24 +52,24 @@ const bool ANODO_COMUM = false;
 //  CALIBRAÇÃO DE MOTORES (FRENTE, TRÁS, ESQUERDA E DIREITA SEPARADOS)
 // =========================================================================
 // ---- Velocidade de cruzeiro: FRENTE -------------------------------------
-int VEL_RETA_ESQ = 215;
-int VEL_RETA_DIR = 210;
+int VEL_RETA_ESQ = 190;
+int VEL_RETA_DIR = 240;
 
 // ---- Velocidade de cruzeiro: TRÁS ---------------------------------------
 int VEL_TRAS_ESQ = 225;
 int VEL_TRAS_DIR = 225;
 
 // ---- Velocidade de GIRO: ESQUERDA ---------------------------------------
-int GIRO_ESQ_VEL_ESQ = 208;
+int GIRO_ESQ_VEL_ESQ = 212;
 int GIRO_ESQ_VEL_DIR = 250;
 
 // ---- Velocidade de GIRO: DIREITA ----------------------------------------
-int GIRO_DIR_VEL_ESQ = 208;
-int GIRO_DIR_VEL_DIR = 210;
+int GIRO_DIR_VEL_ESQ = 218;
+int GIRO_DIR_VEL_DIR = 220;
 
 // ---- Pulso de arranque (KICK) separado por movimento --------------------
-const int KICK_FRENTE_ESQ   = 235;
-const int KICK_FRENTE_DIR   = 245;
+const int KICK_FRENTE_ESQ   = 200;
+const int KICK_FRENTE_DIR   = 200;
 const int KICK_MS_FRENTE    = 45;
 
 const int KICK_TRAS_ESQ     = 255;
@@ -128,7 +128,7 @@ const int CH_R = 4, CH_G = 5, CH_B = 6;
 #endif
 
 // =========================================================================
-//  EQUIPES
+//  EQUIPES (brilho compensado entre R, G e B nos 3,3V)
 // =========================================================================
 struct Equipe {
   const char* nome;
@@ -136,9 +136,9 @@ struct Equipe {
 };
 
 const Equipe EQUIPES[] = {
-  {"vermelho", 90,  0,  0},
-  {"verde",     0, 90,  0},
-  {"azul",      0,  0, 90}
+  {"vermelho", 95,   0,   0},
+  {"verde",     0, 180,   0},
+  {"azul",      0,   0, 230}
 };
 const int TOTAL_EQUIPES = 3;
 volatile int equipeAtual = 0;
@@ -883,19 +883,19 @@ int aguardarProgramaDoNucleo0() {
 void confirmarEExecutar() {
   Serial.printf("\n=== Equipe %s confirmada ===\n", EQUIPES[equipeAtual].nome);
 
-  piscarLED(0, 90, 0, 2, 150);
+  piscarLED(0, 180, 0, 2, 150);
   aguardarSoltarBotoes();
 
   while (true) {
     int resultado = aguardarProgramaDoNucleo0();
     if (resultado < 0) {
       Serial.println("Nao consegui falar com o servidor.");
-      piscarLED(90, 90, 90, 4, 120);
+      piscarLED(95, 180, 230, 4, 120);
       break;
     } else if (resultado == 0) {
       Serial.println("Nenhum programa enviado ainda por esta equipe.");
       enfileirarEvento("vazio");
-      piscarLED(90, 90, 90, 2, 300);
+      piscarLED(95, 180, 230, 2, 300);
       break;
     }
 
@@ -944,66 +944,50 @@ void confirmarEExecutar() {
     executando = false;
 
     if (novoProgramaDisponivel) {
-      Serial.println("=== NOVO PROGRAMA RECEBIDO! ATUALIZANDO... ===");
-      piscarLED(0, 90, 90, 2, 100);
+      Serial.println("=== NOVO PROGRAMA DETECTADO! Reiniciando execucao... ===");
+      aguardarSoltarBotoes();
       continue;
     }
 
     if (paradoPorBloco) {
-      Serial.println("=== PROGRAMA ENCERRADO PELO BLOCO PARAR ===");
-      enfileirarEvento("parou_bloco", motivoAbort);
-      piscarLED(90, 0, 0, 3, 150);
-    } else if (concluiu) {
-      Serial.println("=== SEQUENCIA FINALIZADA ===");
-      enfileirarEvento("fim");
-      piscarLED(0, 90, 0, 3, 150);
-    } else {
-      Serial.print("=== PARADO: "); Serial.print(motivoAbort); Serial.println(" ===");
+      Serial.println("=== Parado pelo bloco PARAR ===");
+      enfileirarEvento("parou_bloco");
+      piscarLED(0, 180, 0, 2, 150);
+    } else if (!concluiu) {
+      Serial.print("=== Execucao abortada: ");
+      Serial.print(motivoAbort);
+      Serial.println(" ===");
       enfileirarEvento("abortado", motivoAbort);
-      piscarLED(90, 90, 90, 3, 150);
+      piscarLED(95, 0, 0, 2, 150);
+    } else {
+      Serial.println("=== Programa concluido ===");
+      enfileirarEvento("fim");
+      piscarLED(0, 180, 0, 2, 150);
     }
+
     aguardarSoltarBotoes();
+    mostrarEquipeAtual();
     break;
   }
-
-  ultimoClique = millis();
-  mostrarEquipeAtual();
 }
 
 // =========================================================================
-//  SETUP / LOOP (Núcleo 1)
+//  SETUP E LOOP PRINCIPAL (Núcleo 1 - APP_CPU)
 // =========================================================================
 void setup() {
   Serial.begin(115200);
   delay(200);
+  Serial.println("\n=== Iniciando LeiaLab ESP32 (Dual-Core) ===");
 
-  mutexDados = xSemaphoreCreateMutex();
-
-  // Motores
   pinMode(EN_MOTORES, OUTPUT);
+  digitalWrite(EN_MOTORES, LOW);
+
   pwmIniciar(IN1, CH_IN1, PWM_FREQ_MOTOR);
   pwmIniciar(IN2, CH_IN2, PWM_FREQ_MOTOR);
   pwmIniciar(IN3, CH_IN3, PWM_FREQ_MOTOR);
   pwmIniciar(IN4, CH_IN4, PWM_FREQ_MOTOR);
-  parar();
+  escreverMotores(0, 0, 0, 0);
 
-  // LED RGB
-  pwmIniciar(LED_R, CH_R, PWM_FREQ_LED);
-  pwmIniciar(LED_G, CH_G, PWM_FREQ_LED);
-  pwmIniciar(LED_B, CH_B, PWM_FREQ_LED);
-  apagarLED();
-
-  // Botões
-  pinMode(BTN1, INPUT_PULLUP);
-  pinMode(BTN2, INPUT_PULLUP);
-  pinMode(BTN3, INPUT_PULLUP);
-
-  // Ultrassônico
-  pinMode(US_TRIG, OUTPUT);
-  pinMode(US_ECHO, INPUT);
-  digitalWrite(US_TRIG, LOW);
-
-  // Sensor de cor
   pinMode(COR_S0, OUTPUT);
   pinMode(COR_S1, OUTPUT);
   pinMode(COR_S2, OUTPUT);
@@ -1012,69 +996,87 @@ void setup() {
   digitalWrite(COR_S0, HIGH);
   digitalWrite(COR_S1, LOW);
 
-  // Wi-Fi em modo Station (conecta ao ponto de acesso do celular)
-  WiFi.persistent(false);
+  pinMode(US_TRIG, OUTPUT);
+  digitalWrite(US_TRIG, LOW);
+  pinMode(US_ECHO, INPUT);
+
+  pinMode(BTN1, INPUT_PULLUP);
+  pinMode(BTN2, INPUT_PULLUP);
+  pinMode(BTN3, INPUT_PULLUP);
+
+  pwmIniciar(LED_R, CH_R, PWM_FREQ_LED);
+  pwmIniciar(LED_G, CH_G, PWM_FREQ_LED);
+  pwmIniciar(LED_B, CH_B, PWM_FREQ_LED);
+  apagarLED();
+
+  mutexDados = xSemaphoreCreateMutex();
+
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.setTxPower(WIFI_POWER_15dBm);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("Conectando ao Wi-Fi '%s'", WIFI_SSID);
 
-  Serial.print("Conectando em ");
-  Serial.print(WIFI_SSID);
-  bool luz = false;
-  while (WiFi.status() != WL_CONNECTED) {
-    luz = !luz;
-    if (luz) definirCorRGB(90, 90, 90); else apagarLED();
-    delay(400);
+  unsigned long iniWifi = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - iniWifi < 8000) {
+    definirCorRGB(0, 0, 230);
+    delay(150);
+    apagarLED();
+    delay(150);
     Serial.print(".");
   }
-  Serial.println("\nConectado! IP do ESP32: " + WiFi.localIP().toString());
-  Serial.println("Servidor: " + String(SERVIDOR_URL));
+  Serial.println();
 
-  // Inicia a tarefa de rede fixada no Núcleo 0
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("Wi-Fi conectado! IP: ");
+    Serial.println(WiFi.localIP());
+    piscarLED(0, 180, 0, 2, 120);
+  } else {
+    Serial.println("Wi-Fi ainda nao conectou; tentando em segundo plano...");
+    piscarLED(95, 180, 230, 2, 120);
+  }
+
   xTaskCreatePinnedToCore(
-    tarefaRede,     // Função da tarefa
-    "TarefaRede",   // Nome para debug
-    8192,           // Tamanho da pilha (bytes)
-    NULL,           // Parâmetro
-    1,              // Prioridade
-    NULL,           // Handle
-    0               // Núcleo 0 (mesmo núcleo do driver Wi-Fi)
+    tarefaRede,
+    "TarefaRede",
+    8192,
+    NULL,
+    1,
+    NULL,
+    0   // Núcleo 0 (PRO_CPU)
   );
 
-  piscarLED(0, 90, 0, 2, 150);
   mostrarEquipeAtual();
-  Serial.printf("Sistema Dual-Core pronto! Equipe selecionada: %s\n", EQUIPES[equipeAtual].nome);
+  Serial.printf("Pronto! Equipe inicial: %s\n", EQUIPES[equipeAtual].nome);
 }
 
 void loop() {
   unsigned long agora = millis();
 
-  // Quando o robô está parado, atualiza a leitura dos sensores para a telemetria
-  if (!executando && (agora - ultimaLeituraIdle >= 150)) {
+  if (agora - ultimaLeituraIdle >= 250) {
     ultimaLeituraIdle = agora;
     distanciaFiltrada();
     lerCor();
   }
 
-  if (agora - ultimoClique > DEBOUNCE_MS) {
+  if (agora - ultimoClique >= DEBOUNCE_MS) {
     if (digitalRead(BTN1) == LOW) {
       ultimoClique = agora;
       equipeAtual = (equipeAtual + 1) % TOTAL_EQUIPES;
       mostrarEquipeAtual();
       Serial.printf("Equipe selecionada: %s\n", EQUIPES[equipeAtual].nome);
-    }
-    else if (digitalRead(BTN3) == LOW) {
+      aguardarSoltarBotoes();
+    } else if (digitalRead(BTN3) == LOW) {
       ultimoClique = agora;
       equipeAtual = (equipeAtual - 1 + TOTAL_EQUIPES) % TOTAL_EQUIPES;
       mostrarEquipeAtual();
       Serial.printf("Equipe selecionada: %s\n", EQUIPES[equipeAtual].nome);
-    }
-    else if (digitalRead(BTN2) == LOW) {
+      aguardarSoltarBotoes();
+    } else if (digitalRead(BTN2) == LOW) {
       ultimoClique = agora;
       confirmarEExecutar();
+      ultimoClique = millis();
     }
   }
 
-  delay(5);
+  delay(10);
 }
