@@ -52,19 +52,19 @@ const bool ANODO_COMUM = false;
 //  CALIBRAÇÃO DE MOTORES (FRENTE, TRÁS, ESQUERDA E DIREITA SEPARADOS)
 // =========================================================================
 // ---- Velocidade de cruzeiro: FRENTE -------------------------------------
-int VEL_RETA_ESQ = 220;
-int VEL_RETA_DIR = 234;
+int VEL_RETA_ESQ = 215;
+int VEL_RETA_DIR = 210;
 
 // ---- Velocidade de cruzeiro: TRÁS ---------------------------------------
-int VEL_TRAS_ESQ = 220;
-int VEL_TRAS_DIR = 150;
+int VEL_TRAS_ESQ = 225;
+int VEL_TRAS_DIR = 225;
 
 // ---- Velocidade de GIRO: ESQUERDA ---------------------------------------
-int GIRO_ESQ_VEL_ESQ = 210;
+int GIRO_ESQ_VEL_ESQ = 208;
 int GIRO_ESQ_VEL_DIR = 250;
 
 // ---- Velocidade de GIRO: DIREITA ----------------------------------------
-int GIRO_DIR_VEL_ESQ = 210;
+int GIRO_DIR_VEL_ESQ = 208;
 int GIRO_DIR_VEL_DIR = 210;
 
 // ---- Pulso de arranque (KICK) separado por movimento --------------------
@@ -76,8 +76,8 @@ const int KICK_TRAS_ESQ     = 255;
 const int KICK_TRAS_DIR     = 235;
 const int KICK_MS_TRAS      = 120;
 
-const int KICK_GIRO_ESQ_ESQ = 220;
-const int KICK_GIRO_ESQ_DIR = 220;
+const int KICK_GIRO_ESQ_ESQ = 210;
+const int KICK_GIRO_ESQ_DIR = 210;
 const int KICK_MS_GIRO_ESQ  = 0;
 
 const int KICK_GIRO_DIR_ESQ = 220;
@@ -96,15 +96,20 @@ const bool     DEBUG_COR         = true;
 const uint32_t COR_LIMITE_ESCURO = 4500;
 const float    COR_DOMINANCIA    = 0.86;
 const float    FATOR_VERMELHO    = 1.35;
-const float    FATOR_VERDE       = 0.985; // Ponto exato no meio entre 0.96 e 1.01
+const float    FATOR_VERDE       = 0.985;
 const float    FATOR_AZUL        = 1.15;
 
-const unsigned long PAUSA_ENTRE_BLOCOS_MS = 2000;
-const float         MAX_ESPERA_S          = 60.0;
-const unsigned long DEBOUNCE_MS           = 220;
-const unsigned long TELEMETRIA_MS         = 500;
-const uint16_t      HTTP_TIMEOUT_MS       = 2000;
-const int           MAX_NIVEL             = 6;
+// =========================================================================
+//  TEMPOS E RESPOSTA RÁPIDA
+// =========================================================================
+const unsigned long PAUSA_ENTRE_MOVIMENTOS_MS = 250;  // Pausa apenas entre movimentos seguidos
+const unsigned long INTERVALO_MONITOR_MS      = 12;   // Frequência de checagem durante o movimento
+const unsigned long FREIO_DINAMICO_MS         = 130;  // Tempo de travamento das rodas ao parar
+const float         MAX_ESPERA_S              = 60.0;
+const unsigned long DEBOUNCE_MS               = 220;
+const unsigned long TELEMETRIA_MS             = 500;
+const uint16_t      HTTP_TIMEOUT_MS           = 2000;
+const int           MAX_NIVEL                 = 6;
 
 // =========================================================================
 //  PWM compatível com arduino-esp32 2.x e 3.x
@@ -171,9 +176,20 @@ unsigned long ultimoClique = 0;
 unsigned long ultimaLeituraIdle = 0;
 bool motoresParados = true;
 bool paradoPorBloco = false;
-bool primeiroBlocoDaExecucao = true;
+bool ultimoBlocoFoiMovimento = false;
 bool avisouCorNaoAchada = false;
 bool avisouDistNaoVista = false;
+
+// Monitoramento em tempo real das condições "SE" durante movimento
+struct CondicaoMonitorada {
+  JsonObjectConst bloco;
+  bool ultimoEstado;
+  bool gatilhoPendente;
+  unsigned long instanteGatilhoMs;
+};
+const int MAX_CONDICOES_MONITORADAS = 8;
+CondicaoMonitorada condicoesMonitoradas[MAX_CONDICOES_MONITORADAS];
+int totalCondicoesMonitoradas = 0;
 
 // =========================================================================
 //  LED (Exclusivo do Núcleo 1)
@@ -215,10 +231,10 @@ void escreverMotores(int in1, int in2, int in3, int in4) {
 }
 
 void parar() {
-  // Freio dinâmico do L293D: segura as duas rodas travadas juntas por 180 ms
+  // Freio dinâmico do L293D: segura as duas rodas travadas juntas
   escreverMotores(0, 0, 0, 0);
   digitalWrite(EN_MOTORES, HIGH);
-  delay(180);
+  delay(FREIO_DINAMICO_MS);
   digitalWrite(EN_MOTORES, LOW);
   motoresParados = true;
 }
@@ -248,7 +264,8 @@ float lerDistanciaCm() {
   digitalWrite(US_TRIG, HIGH);
   delayMicroseconds(10);
   digitalWrite(US_TRIG, LOW);
-  unsigned long duracao = pulseIn(US_ECHO, HIGH, 25000);
+  // Timeout de 15 ms (~255 cm) garante resposta rápida mesmo sem obstáculo
+  unsigned long duracao = pulseIn(US_ECHO, HIGH, 15000);
   if (duracao == 0) return -1;
   return duracao * 0.0343f / 2.0f;
 }
@@ -257,7 +274,7 @@ float distanciaFiltrada() {
   float v[3];
   for (int i = 0; i < 3; i++) {
     v[i] = lerDistanciaCm();
-    if (i < 2) delay(8);
+    if (i < 2) delay(3);
   }
   if (v[0] > v[1]) { float t = v[0]; v[0] = v[1]; v[1] = t; }
   if (v[1] > v[2]) { float t = v[1]; v[1] = v[2]; v[2] = t; }
@@ -278,15 +295,20 @@ float distanciaParaComparar() {
 uint32_t lerFiltroCor(bool s2, bool s3) {
   digitalWrite(COR_S2, s2);
   digitalWrite(COR_S3, s3);
-  delay(10);
-  uint32_t p = pulseIn(COR_OUT, LOW, 25000);
-  return (p == 0) ? 25000 : p;
+  // 1,5 ms estabiliza os fotodiodos sem atrasar o movimento;
+  // timeout de 9 ms já garante valor > COR_LIMITE_ESCURO (4500)
+  delayMicroseconds(1500);
+  uint32_t p = pulseIn(COR_OUT, LOW, 9000);
+  return (p == 0) ? 9000 : p;
 }
 
 const char* lerCor(uint32_t &r, uint32_t &g, uint32_t &b) {
   uint8_t prevR = ultimoLedR, prevG = ultimoLedG, prevB = ultimoLedB;
-  apagarLED();
-  delay(2);
+  bool ledEstavaAceso = (prevR != 0 || prevG != 0 || prevB != 0);
+  if (ledEstavaAceso) {
+    apagarLED();
+    delayMicroseconds(500);
+  }
 
   digitalWrite(COR_S0, HIGH);
   digitalWrite(COR_S1, LOW);
@@ -295,7 +317,9 @@ const char* lerCor(uint32_t &r, uint32_t &g, uint32_t &b) {
   g = lerFiltroCor(HIGH, HIGH);
   b = lerFiltroCor(LOW,  HIGH);
 
-  definirCorRGB(prevR, prevG, prevB);
+  if (ledEstavaAceso) {
+    definirCorRGB(prevR, prevG, prevB);
+  }
 
   uint32_t rCal = (uint32_t)(r * FATOR_VERMELHO);
   uint32_t gCal = (uint32_t)(g * FATOR_VERDE);
@@ -318,10 +342,17 @@ const char* lerCor(uint32_t &r, uint32_t &g, uint32_t &b) {
   }
 
   if (DEBUG_COR) {
-    Serial.printf("[COR] bruto=(%lu, %lu, %lu) | cal=(R:%lu G:%lu B:%lu) -> %s\n",
-                  (unsigned long)r, (unsigned long)g, (unsigned long)b,
-                  (unsigned long)rCal, (unsigned long)gCal, (unsigned long)bCal,
-                  resultado);
+    static const char* ultimaCorLogada = "";
+    static unsigned long ultimoLogCorMs = 0;
+    unsigned long agora = millis();
+    if (strcmp(resultado, ultimaCorLogada) != 0 || (agora - ultimoLogCorMs >= 250)) {
+      ultimaCorLogada = resultado;
+      ultimoLogCorMs = agora;
+      Serial.printf("[COR] bruto=(%lu, %lu, %lu) | cal=(R:%lu G:%lu B:%lu) -> %s\n",
+                    (unsigned long)r, (unsigned long)g, (unsigned long)b,
+                    (unsigned long)rCal, (unsigned long)gCal, (unsigned long)bCal,
+                    resultado);
+    }
   }
 
   return resultado;
@@ -566,6 +597,116 @@ bool esperarMs(unsigned long ms) {
 }
 
 // =========================================================================
+//  MONITORAMENTO RÁPIDO DE CONDIÇÕES DURANTE MOVIMENTO (Núcleo 1)
+// =========================================================================
+bool compararDistancia(const char* op, float v) {
+  float d = distanciaParaComparar();
+  return (op[0] == '<') ? (d < v) : (d > v);
+}
+
+bool avaliarCondicaoSe(JsonObjectConst b) {
+  const char* sensor = b["s"] | "dist";
+  if (strcmp(sensor, "cor") == 0) {
+    const char* esperada = b["v"] | "nenhuma";
+    return strcmp(lerCor(), esperada) == 0;
+  } else {
+    const char* op = b["op"] | "<";
+    float v = b["v"] | 20.0f;
+    return compararDistancia(op, v);
+  }
+}
+
+bool mesmoBlocoSe(JsonObjectConst a, JsonObjectConst b) {
+  const char* sA = a["s"] | "dist";
+  const char* sB = b["s"] | "dist";
+  if (strcmp(sA, sB) != 0) return false;
+  if (strcmp(sA, "cor") == 0) {
+    return strcmp(a["v"] | "", b["v"] | "") == 0;
+  }
+  return strcmp(a["op"] | "<", b["op"] | "<") == 0 &&
+         fabsf((a["v"] | 20.0f) - (b["v"] | 20.0f)) < 0.01f;
+}
+
+void atualizarRegistroCondicao(JsonObjectConst b, bool estado) {
+  for (int i = 0; i < totalCondicoesMonitoradas; i++) {
+    if (mesmoBlocoSe(condicoesMonitoradas[i].bloco, b)) {
+      condicoesMonitoradas[i].ultimoEstado = estado;
+      return;
+    }
+  }
+  if (totalCondicoesMonitoradas < MAX_CONDICOES_MONITORADAS) {
+    condicoesMonitoradas[totalCondicoesMonitoradas].bloco = b;
+    condicoesMonitoradas[totalCondicoesMonitoradas].ultimoEstado = estado;
+    condicoesMonitoradas[totalCondicoesMonitoradas].gatilhoPendente = false;
+    condicoesMonitoradas[totalCondicoesMonitoradas].instanteGatilhoMs = 0;
+    totalCondicoesMonitoradas++;
+  }
+}
+
+bool consumirGatilhoPendente(JsonObjectConst b) {
+  for (int i = 0; i < totalCondicoesMonitoradas; i++) {
+    if (mesmoBlocoSe(condicoesMonitoradas[i].bloco, b)) {
+      if (condicoesMonitoradas[i].gatilhoPendente) {
+        condicoesMonitoradas[i].gatilhoPendente = false;
+        if (millis() - condicoesMonitoradas[i].instanteGatilhoMs <= 250) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+void registrarCondicoesIniciais(JsonArrayConst blocos, int nivel) {
+  if (nivel > MAX_NIVEL) return;
+  for (JsonObjectConst b : blocos) {
+    const char* tipo = b["t"] | "";
+    if (strcmp(tipo, "se") == 0) {
+      atualizarRegistroCondicao(b, avaliarCondicaoSe(b));
+      registrarCondicoesIniciais(b["c"].as<JsonArrayConst>(), nivel + 1);
+      registrarCondicoesIniciais(b["e"].as<JsonArrayConst>(), nivel + 1);
+    } else if (strcmp(tipo, "repetir") == 0) {
+      registrarCondicoesIniciais(b["c"].as<JsonArrayConst>(), nivel + 1);
+    }
+  }
+}
+
+bool algumaCondicaoMudou() {
+  for (int i = 0; i < totalCondicoesMonitoradas; i++) {
+    bool atual = avaliarCondicaoSe(condicoesMonitoradas[i].bloco);
+    if (atual != condicoesMonitoradas[i].ultimoEstado) {
+      if (atual) {
+        condicoesMonitoradas[i].gatilhoPendente = true;
+        condicoesMonitoradas[i].instanteGatilhoMs = millis();
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+bool esperarMovimentoMs(unsigned long ms) {
+  unsigned long ini = millis();
+  unsigned long ultimaChecagem = 0;
+
+  while (millis() - ini < ms) {
+    if (deveAbortar()) return false;
+
+    unsigned long agora = millis();
+    if (totalCondicoesMonitoradas > 0 && (agora - ultimaChecagem >= INTERVALO_MONITOR_MS)) {
+      ultimaChecagem = agora;
+      if (algumaCondicaoMudou()) {
+        Serial.println("  [REACAO RAPIDA] Condicao alterada durante movimento!");
+        return true; // Sai imediatamente para frear e executar a nova decisão
+      }
+    }
+    delay(2);
+  }
+  return !abortar;
+}
+
+// =========================================================================
 //  INTERPRETADOR DOS BLOCOS (Núcleo 1)
 // =========================================================================
 bool executarBlocos(JsonArrayConst blocos, int nivel);
@@ -578,8 +719,9 @@ bool blocoAndar(JsonObjectConst b) {
   Serial.printf("ANDAR %s %.0f cm (%lu ms)\n", dir, cm, ms);
 
   if (strcmp(dir, "tras") == 0) tras(); else frente();
-  bool ok = esperarMs(ms);
+  bool ok = esperarMovimentoMs(ms);
   parar();
+  ultimoBlocoFoiMovimento = true;
   return ok;
 }
 
@@ -593,8 +735,9 @@ bool blocoGirar(JsonObjectConst b) {
   Serial.printf("GIRAR %s %.0f graus (%lu ms)\n", dir, graus, ms);
 
   if (ehEsquerda) esquerda(); else direita();
-  bool ok = esperarMs(ms);
+  bool ok = esperarMovimentoMs(ms);
   parar();
+  ultimoBlocoFoiMovimento = true;
   return ok;
 }
 
@@ -607,25 +750,23 @@ bool blocoRepetir(JsonObjectConst b, int nivel) {
   return true;
 }
 
-bool compararDistancia(const char* op, float v) {
-  float d = distanciaParaComparar();
-  return (op[0] == '<') ? (d < v) : (d > v);
-}
-
 bool blocoSe(JsonObjectConst b, int nivel) {
   const char* sensor = b["s"] | "dist";
   bool condicao = false;
+  bool gatilho = consumirGatilhoPendente(b);
+
   if (strcmp(sensor, "cor") == 0) {
     const char* esperada = b["v"] | "nenhuma";
     const char* lida = lerCor();
-    condicao = (strcmp(lida, esperada) == 0);
+    condicao = gatilho || (strcmp(lida, esperada) == 0);
     Serial.printf("SE cor == %s ? lida=%s -> %s\n", esperada, lida, condicao ? "SIM" : "NAO");
   } else {
     const char* op = b["op"] | "<";
     float v = b["v"] | 20.0f;
-    condicao = compararDistancia(op, v);
+    condicao = gatilho || compararDistancia(op, v);
     Serial.printf("SE distancia %s %.0f ? -> %s\n", op, v, condicao ? "SIM" : "NAO");
   }
+  atualizarRegistroCondicao(b, condicao);
   JsonArrayConst caminho = condicao ? b["c"].as<JsonArrayConst>() : b["e"].as<JsonArrayConst>();
   return executarBlocos(caminho, nivel + 1);
 }
@@ -639,7 +780,7 @@ bool blocoEsperarDistancia(JsonObjectConst b) {
   while (millis() < limite) {
     if (deveAbortar()) return false;
     if (compararDistancia(op, v)) { Serial.println("  condicao atingida"); return true; }
-    if (!esperarMs(30)) return false;
+    if (!esperarMs(10)) return false;
   }
   Serial.println("  tempo esgotado");
   if (!avisouDistNaoVista) {
@@ -659,7 +800,7 @@ bool blocoEsperarCor(JsonObjectConst b) {
   while (millis() < limite) {
     if (deveAbortar()) return false;
     if (strcmp(lerCor(), esperada) == 0) { Serial.println("  cor lida"); return true; }
-    if (!esperarMs(30)) return false;
+    if (!esperarMs(10)) return false;
   }
   Serial.println("  tempo esgotado");
   if (!avisouCorNaoAchada) {
@@ -674,12 +815,14 @@ bool blocoIntervalo(JsonObjectConst b) {
   seg = constrain(seg, 0.1f, MAX_ESPERA_S);
   Serial.printf("INTERVALO %.1f s\n", seg);
   parar();
+  ultimoBlocoFoiMovimento = false;
   return esperarMs((unsigned long)(seg * 1000.0f));
 }
 
 bool blocoParar() {
   Serial.println("PARAR (bloco): encerrando o programa");
   parar();
+  ultimoBlocoFoiMovimento = false;
   paradoPorBloco = true;
   motivoAbort = "bloco parar";
   abortar = true;
@@ -693,15 +836,9 @@ bool executarBlocos(JsonArrayConst blocos, int nivel) {
     const char* tipo = b["t"] | "";
     bool ok = true;
 
-    bool blocoDeAcao = strcmp(tipo, "andar") == 0 || strcmp(tipo, "girar") == 0 ||
-                       strcmp(tipo, "se")    == 0 || strcmp(tipo, "dist")  == 0 ||
-                       strcmp(tipo, "cor")   == 0 || strcmp(tipo, "espera") == 0;
-    if (blocoDeAcao) {
-      if (!primeiroBlocoDaExecucao) {
-        Serial.printf("  (pausa de %lu ms entre blocos)\n", PAUSA_ENTRE_BLOCOS_MS);
-        if (!esperarMs(PAUSA_ENTRE_BLOCOS_MS)) return false;
-      }
-      primeiroBlocoDaExecucao = false;
+    bool ehMovimento = strcmp(tipo, "andar") == 0 || strcmp(tipo, "girar") == 0;
+    if (ehMovimento && ultimoBlocoFoiMovimento && PAUSA_ENTRE_MOVIMENTOS_MS > 0) {
+      if (!esperarMs(PAUSA_ENTRE_MOVIMENTOS_MS)) return false;
     }
 
     if      (strcmp(tipo, "andar")   == 0) ok = blocoAndar(b);
@@ -773,24 +910,27 @@ void confirmarEExecutar() {
     abortar = false;
     novoProgramaDisponivel = false;
     paradoPorBloco = false;
-    primeiroBlocoDaExecucao = true;
+    ultimoBlocoFoiMovimento = false;
+    totalCondicoesMonitoradas = 0;
     motivoAbort = "";
     avisouCorNaoAchada = false;
     avisouDistNaoVista = false;
     enfileirarEvento("inicio");
 
     JsonArrayConst prog = copiaPrograma["programa"].as<JsonArrayConst>();
+    registrarCondicoesIniciais(prog, 0);
+
     bool modoContinuo = temBlocoCondicao(prog);
     bool concluiu = true;
 
     if (modoContinuo) {
-      Serial.println("Modo continuo ativo: monitorando condicoes...");
+      Serial.println("Modo continuo ativo: monitorando condicoes em tempo real...");
       while (!deveAbortar()) {
         if (!executarBlocos(prog, 0)) {
           concluiu = false;
           break;
         }
-        if (!esperarMs(30)) {
+        if (!esperarMs(5)) {
           concluiu = false;
           break;
         }
@@ -911,7 +1051,7 @@ void loop() {
   unsigned long agora = millis();
 
   // Quando o robô está parado, atualiza a leitura dos sensores para a telemetria
-  if (!executando && (agora - ultimaLeituraIdle >= 300)) {
+  if (!executando && (agora - ultimaLeituraIdle >= 150)) {
     ultimaLeituraIdle = agora;
     distanciaFiltrada();
     lerCor();
