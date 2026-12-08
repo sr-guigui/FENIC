@@ -11,9 +11,9 @@
 // =========================================================================
 //  REDE E SERVIDOR
 // =========================================================================
-const char* WIFI_SSID    = "motog84";
-const char* WIFI_PASS    = "gustavo20";
-const char* SERVIDOR_URL = "https://192.168.34.180:5443";
+const char* WIFI_SSID    = "Leialab";
+const char* WIFI_PASS    = "Leiabot1";
+const char* SERVIDOR_URL = "http://192.168.34.180:5000";
 
 // =========================================================================
 //  PINOS (ligações da PCB)
