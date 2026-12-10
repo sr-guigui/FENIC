@@ -1,0 +1,7 @@
+__pycache__/
+.pio/
+.venv/
+.env
+leialab_cert.pem
+leialab_chave.pem
+leialab_cert.ip
