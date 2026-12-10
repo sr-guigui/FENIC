@@ -64,8 +64,8 @@ int GIRO_ESQ_VEL_ESQ = 212;
 int GIRO_ESQ_VEL_DIR = 250;
 
 // ---- Velocidade de GIRO: DIREITA ----------------------------------------
-int GIRO_DIR_VEL_ESQ = 218;
-int GIRO_DIR_VEL_DIR = 220;
+int GIRO_DIR_VEL_ESQ = 216;
+int GIRO_DIR_VEL_DIR = 222;
 
 // ---- Pulso de arranque (KICK) separado por movimento --------------------
 const int KICK_FRENTE_ESQ   = 200;
