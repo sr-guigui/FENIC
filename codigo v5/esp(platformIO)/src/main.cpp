@@ -9,6 +9,7 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <freertos/queue.h>
+#include <esp_system.h>
 
 // =========================================================================
 //  REDE E SERVIDOR
@@ -153,7 +154,6 @@ volatile bool executando = false;
 volatile bool abortar = false;
 const char* motivoAbort = "";
 
-volatile bool novoProgramaDisponivel = false;
 volatile bool solicitarBuscaPrograma = false;
 volatile int  resultadoBuscaPrograma = -2; // -2: aguardando, -1: erro, 0: vazio, 1: ok
 
@@ -168,16 +168,17 @@ struct EventoExecucao {
   char nome[24];
   char detalhe[48];
   char tentativa[33];
+  char execucao[33];
 };
 
 QueueHandle_t filaEventos = nullptr;
 // Usada apenas pelo núcleo que executa o programa.
 const char* tentativaEmExecucao = "";
+const char* idEmExecucao = "";
 
 // Programa armazenado
 JsonDocument programaDoc;
-volatile int programaIdAtual = -1;
-String equipeProgramaSalvo = "";
+JsonDocument programasSalvos[TOTAL_EQUIPES];  // somente núcleo de rede
 
 // Estado local do Núcleo 1 (execução)
 unsigned long ultimoClique = 0;
@@ -380,6 +381,7 @@ void enfileirarEvento(const char* evento, const char* detalhe = "") {
   snprintf(item.nome, sizeof(item.nome), "%s", evento);
   snprintf(item.detalhe, sizeof(item.detalhe), "%s", detalhe);
   snprintf(item.tentativa, sizeof(item.tentativa), "%s", tentativaEmExecucao);
+  snprintf(item.execucao, sizeof(item.execucao), "%s", idEmExecucao);
   if (!filaEventos || xQueueSend(filaEventos, &item, 0) != pdTRUE) {
     Serial.println("[Eventos] Fila cheia ou indisponível.");
   }
@@ -425,6 +427,7 @@ void processarEventoPendente() {
   doc["evento"] = item.nome;
   doc["detalhe"] = item.detalhe;
   doc["tentativa"] = item.tentativa;
+  doc["execucao"] = item.execucao;
   String corpo;
   serializeJson(doc, corpo);
   if (postJson("/api/esp/evento", corpo, nullptr)) {
@@ -436,72 +439,55 @@ void processarEventoPendente() {
   }
 }
 
-void processarBuscaPrograma() {
-  if (!solicitarBuscaPrograma) return;
-
-  String eqNome = EQUIPES[equipeAtual].nome;
-  bool temSalvo = false;
-
-  if (xSemaphoreTake(mutexDados, pdMS_TO_TICKS(50)) == pdTRUE) {
-    temSalvo = (equipeProgramaSalvo == eqNome && programaDoc["programa"].as<JsonArrayConst>().size() > 0);
-    xSemaphoreGive(mutexDados);
-  }
-
-  if (WiFi.status() != WL_CONNECTED) {
-    resultadoBuscaPrograma = temSalvo ? 1 : -1;
-    solicitarBuscaPrograma = false;
-    return;
-  }
-
+bool baixarPrograma(int equipe, JsonDocument& destino) {
   HTTPClient http;
   WiFiClientSecure secureClient;
-  String url = String(SERVIDOR_URL) + "/pegar/" + eqNome;
-  Serial.print("[Rede] Consultando: "); Serial.println(url);
-
-  if (!iniciarHttp(http, secureClient, url)) {
-    resultadoBuscaPrograma = temSalvo ? 1 : -1;
-    solicitarBuscaPrograma = false;
-    return;
-  }
-  http.setConnectTimeout(3000);
-  http.setTimeout(5000);
-
+  String url = String(SERVIDOR_URL) + "/pegar/" + EQUIPES[equipe].nome;
+  if (!iniciarHttp(http, secureClient, url)) return false;
   int codigo = http.GET();
-  if (codigo != 200) {
-    Serial.print("[Rede] Erro HTTP: "); Serial.println(codigo);
-    http.end();
-    resultadoBuscaPrograma = temSalvo ? 1 : -1;
-    solicitarBuscaPrograma = false;
-    return;
-  }
-  String corpo = http.getString();
+  bool ok = codigo == 200 && !deserializeJson(destino, http.getStream());
   http.end();
+  return ok;
+}
 
-  JsonDocument novoDoc;
-  DeserializationError erro = deserializeJson(novoDoc, corpo);
-  if (erro) {
-    Serial.print("[Rede] JSON invalido: "); Serial.println(erro.c_str());
-    resultadoBuscaPrograma = temSalvo ? 1 : -1;
-    solicitarBuscaPrograma = false;
-    return;
+bool confirmarInicio(int equipe, const JsonDocument& programa, const char* id) {
+  JsonDocument doc;
+  doc["equipe"] = EQUIPES[equipe].nome;
+  doc["evento"] = "inicio";
+  doc["tentativa"] = programa["tentativa"];
+  doc["execucao"] = id;
+  String corpo;
+  serializeJson(doc, corpo);
+  JsonDocument resposta;
+  return postJson("/api/esp/evento", corpo, &resposta) && (resposta["ok"] | false);
+}
+
+int prepararExecucao(int equipe) {
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  JsonDocument& salvo = programasSalvos[equipe];
+  char id[33];
+  snprintf(id, sizeof(id), "%08lx%08lx%08lx%08lx",
+           (unsigned long)esp_random(), (unsigned long)esp_random(),
+           (unsigned long)esp_random(), (unsigned long)esp_random());
+
+  if (salvo["tentativa"].isNull() || !confirmarInicio(equipe, salvo, id)) {
+    JsonDocument atualizado;
+    if (!baixarPrograma(equipe, atualizado)) return -1;
+    salvo = atualizado;
+    if (salvo["programa"].as<JsonArrayConst>().size() == 0) return 0;
+    if (!confirmarInicio(equipe, salvo, id)) return -1;
   }
 
-  JsonArrayConst prog = novoDoc["programa"].as<JsonArrayConst>();
-  if (prog.isNull() || prog.size() == 0) {
-    resultadoBuscaPrograma = 0;
-    solicitarBuscaPrograma = false;
-    return;
-  }
+  if (xSemaphoreTake(mutexDados, pdMS_TO_TICKS(100)) != pdTRUE) return -1;
+  programaDoc = salvo;
+  programaDoc["execucao"] = String(id);
+  xSemaphoreGive(mutexDados);
+  return 1;
+}
 
-  if (xSemaphoreTake(mutexDados, pdMS_TO_TICKS(100)) == pdTRUE) {
-    programaDoc = novoDoc;
-    programaIdAtual = programaDoc["id"] | 0;
-    equipeProgramaSalvo = eqNome;
-    xSemaphoreGive(mutexDados);
-  }
-
-  novoProgramaDisponivel = false;
-  resultadoBuscaPrograma = 1;
+void processarBuscaPrograma() {
+  if (!solicitarBuscaPrograma) return;
+  resultadoBuscaPrograma = prepararExecucao(equipeAtual);
   solicitarBuscaPrograma = false;
 }
 
@@ -523,6 +509,12 @@ void enviarTelemetria() {
   if (dist < 0) doc["dist"] = nullptr; else doc["dist"] = ((int)(dist * 10)) / 10.0;
   doc["cor"] = cor;
   doc["r"] = r; doc["g"] = g; doc["b"] = b;
+  if (!executando) {
+    JsonObject salvos = doc["programas_salvos"].to<JsonObject>();
+    for (int i = 0; i < TOTAL_EQUIPES; ++i) {
+      salvos[EQUIPES[i].nome] = programasSalvos[i]["tentativa"] | "";
+    }
+  }
   String corpo;
   serializeJson(doc, corpo);
 
@@ -533,11 +525,10 @@ void enviarTelemetria() {
       motivoAbort = "botao parar na tela";
       abortar = true;
     }
-    int idServidor = resp["prog_id"] | -1;
-    if (executando && idServidor > 0 && programaIdAtual > 0 && idServidor != programaIdAtual) {
-      novoProgramaDisponivel = true;
-      motivoAbort = "novo programa";
-      abortar = true;
+    JsonObjectConst atualizar = resp["atualizar"].as<JsonObjectConst>();
+    for (int i = 0; i < TOTAL_EQUIPES; ++i) {
+      JsonObjectConst programa = atualizar[EQUIPES[i].nome].as<JsonObjectConst>();
+      if (!programa.isNull()) programasSalvos[i].set(programa);
     }
   }
 }
@@ -883,8 +874,7 @@ bool temBlocoCondicao(JsonArrayConst blocos) {
 int aguardarProgramaDoNucleo0() {
   resultadoBuscaPrograma = -2;
   solicitarBuscaPrograma = true;
-  unsigned long inicio = millis();
-  while (solicitarBuscaPrograma && (millis() - inicio < 6000)) {
+  while (solicitarBuscaPrograma) {
     delay(10);
   }
   return resultadoBuscaPrograma;
@@ -915,32 +905,36 @@ void confirmarEExecutar() {
       xSemaphoreGive(mutexDados);
     }
 
+    if (copiaPrograma["execucao"].isNull()) break;
     tentativaEmExecucao = copiaPrograma["tentativa"] | "";
+    idEmExecucao = copiaPrograma["execucao"] | "";
     mostrarEquipeAtual();
     executando = true;
     abortar = false;
-    novoProgramaDisponivel = false;
     paradoPorBloco = false;
     ultimoBlocoFoiMovimento = false;
     totalCondicoesMonitoradas = 0;
     motivoAbort = "";
     avisouCorNaoAchada = false;
     avisouDistNaoVista = false;
-    enfileirarEvento("inicio");
 
     JsonArrayConst prog = copiaPrograma["programa"].as<JsonArrayConst>();
     registrarCondicoesIniciais(prog, 0);
 
     bool modoContinuo = temBlocoCondicao(prog);
     bool concluiu = true;
+    bool observouCicloCompleto = false;
 
-    if (modoContinuo) {
+    if (!esperarMs(600)) {
+      concluiu = false;
+    } else if (modoContinuo) {
       Serial.println("Modo continuo ativo: monitorando condicoes em tempo real...");
       while (!deveAbortar()) {
         if (!executarBlocos(prog, 0)) {
           concluiu = false;
           break;
         }
+        observouCicloCompleto = true;
         if (!esperarMs(5)) {
           concluiu = false;
           break;
@@ -954,17 +948,13 @@ void confirmarEExecutar() {
     parar();
     executando = false;
 
-    if (novoProgramaDisponivel) {
-      Serial.println("=== NOVO PROGRAMA DETECTADO! Reiniciando execucao... ===");
-      tentativaEmExecucao = "";
-      aguardarSoltarBotoes();
-      continue;
-    }
-
     if (paradoPorBloco) {
       Serial.println("=== Parado pelo bloco PARAR ===");
       enfileirarEvento("parou_bloco");
       piscarLED(0, 180, 0, 2, 150);
+    } else if (!concluiu && observouCicloCompleto && strcmp(motivoAbort, "botao do robo") == 0) {
+      Serial.println("=== Observacao do modo continuo concluida ===");
+      enfileirarEvento("fim");
     } else if (!concluiu) {
       Serial.print("=== Execucao abortada: ");
       Serial.print(motivoAbort);
@@ -978,6 +968,7 @@ void confirmarEExecutar() {
     }
 
     tentativaEmExecucao = "";
+    idEmExecucao = "";
     aguardarSoltarBotoes();
     mostrarEquipeAtual();
     break;

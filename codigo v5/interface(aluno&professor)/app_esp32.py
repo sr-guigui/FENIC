@@ -83,6 +83,9 @@ feedbacks = []
 _proximo_feedback = 1
 
 
+execucoes = {}  # última execução de cada equipe, independente do próximo envio
+
+
 def agora_hora():
     return time.strftime("%H:%M:%S")
 
@@ -791,10 +794,11 @@ def avisos_modo_livre(cor, programa):
     return msgs
 
 
-def publicar_dica(cor, envio):
+def publicar_dica(cor, execucao):
+    envio = execucao["envio"]
     pergunta = personalizar_dica(envio["desafio"], envio["programa"], envio["diagnostico"])
     with lock:
-        if programas[cor] is envio and envio["aula_versao"] == aula["versao"]:
+        if execucoes.get(cor) is execucao and envio["aula_versao"] == aula["versao"]:
             add_feedback(cor, u"Dica, Squad %s: %s" % (cor.capitalize(), pergunta), "dica")
 
 
@@ -936,7 +940,10 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
                 return
             with lock:
                 p = programas[cor]
-                corpo = {"id": p["id"], "programa": p["programa"], "tentativa": p["tentativa"]}
+                if p.get("aula_versao") == aula["versao"]:
+                    corpo = {"id": p["id"], "programa": p["programa"], "tentativa": p["tentativa"]}
+                else:
+                    corpo = {"id": 0, "programa": [], "tentativa": None}
             print("[ESP32] Buscou o programa da equipe %s (#%d)" % (cor.upper(), corpo["id"]))
             self._enviar_json(corpo)
 
@@ -979,7 +986,13 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
                 if parar_agora:
                     robo["parar_ate"] = 0.0
                 prog_id = programas[eq]["id"] if eq in programas else 0
-            self._enviar_json({"parar": parar_agora, "prog_id": prog_id})
+                salvos = d.get("programas_salvos")
+                atualizar = {}
+                if isinstance(salvos, dict) and d.get("estado") != "executando":
+                    for equipe, p in programas.items():
+                        if p["tentativa"] and salvos.get(equipe) != p["tentativa"] and p["aula_versao"] == aula["versao"]:
+                            atualizar[equipe] = {k: p[k] for k in ("id", "programa", "tentativa")}
+            self._enviar_json({"parar": parar_agora, "prog_id": prog_id, "atualizar": atualizar})
 
         elif caminho == "/api/esp/evento":
             self._post_evento()
@@ -1022,13 +1035,6 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
             mensagem = u"Programa recebido, %s! Selecione a equipe no robô e aperte o botão 2." % equipe
             if desafio:
                 acertou, diagnostico = desafio["avalia"](programa, simular(programa), sq)
-                progresso[cor]["tent"] += 1
-                if acertou:
-                    progresso[cor]["ok"] = True
-                    mensagem = u"Parabéns, %s! Desafio concluído. Irei executar o código." % equipe
-                else:
-                    mensagem = (u"Quase lá, %s! Vocês quase acertaram tudo. "
-                                u"Irei executar. Prestem atenção no que pode ter acontecido." % equipe)
             envio = {
                 "id": programas[cor]["id"] + 1,
                 "tentativa": uuid.uuid4().hex,
@@ -1038,18 +1044,12 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
                 "aula_versao": aula["versao"],
                 "acertou": acertou,
                 "diagnostico": diagnostico,
-                "finalizado": False,
             }
             programas[cor] = envio
-            add_feedback(cor, mensagem, "erro" if acertou is False else "ok")
-            if not desafio:
-                for tipo, texto in avisos_modo_livre(cor, programa):
-                    add_feedback(cor, texto, tipo)
 
         print("[ALUNO] %s: programa #%d salvo (%d blocos, ~%d cm)" % (
             equipe, envio["id"], len(programa), int(total)))
-        self._enviar_json({"status": "sucesso", "mensagem": mensagem, "cor": cor,
-                           "acertou": acertou, "desafio": desafio["id"] if desafio else None})
+        self._enviar_json({"status": "sucesso", "mensagem": mensagem, "cor": cor})
 
     # ---------------------------------------------------------- professor muda a aula
     def _post_aula(self):
@@ -1065,6 +1065,7 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
             aula["turma"] = d.get("turma") if ativa else None
             aula["atividade"] = atividade if ativa else None
             aula["versao"] += 1
+            execucoes.clear()
             for c in EQUIPES:
                 progresso[c] = {"tent": 0, "ok": False, "ultima": None}
         if ativa:
@@ -1079,6 +1080,31 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
         self._enviar_json({"status": "sucesso"})
 
     # ---------------------------------------------------------- eventos do ESP32
+    def _iniciar_execucao(self, cor, tentativa, identificador):
+        if (not isinstance(identificador, str) or len(identificador) != 32
+                or any(c not in "0123456789abcdef" for c in identificador)):
+            return False
+        with lock:
+            anterior = execucoes.get(cor)
+            if anterior and anterior["id"] == identificador:
+                return not anterior["finalizada"] and anterior["envio"]["tentativa"] == tentativa
+            envio = programas[cor]
+            if not tentativa or envio["tentativa"] != tentativa or envio["aula_versao"] != aula["versao"]:
+                return False
+            execucoes[cor] = {"id": identificador, "envio": envio, "finalizada": False}
+            equipe = "Squad %s" % cor.capitalize()
+            if envio["desafio"]:
+                progresso[cor]["tent"] += 1
+                if envio["acertou"]:
+                    add_feedback(cor, "Parabéns, %s! O código atende ao desafio. Vou executar agora." % equipe, "ok")
+                else:
+                    add_feedback(cor, "Quase lá, %s! Vou executar. Prestem atenção ao que o robô faz." % equipe, "erro")
+            else:
+                add_feedback(cor, "Vou executar o programa do %s!" % equipe, "info")
+                for tipo, texto in avisos_modo_livre(cor, envio["programa"]):
+                    add_feedback(cor, texto, tipo)
+            return True
+
     def _post_evento(self):
         d = self._ler_json()
         equipe = d.get("equipe")
@@ -1089,19 +1115,33 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
         if cor not in programas:
             self._enviar_json({"ok": False}, 400)
             return
+        tentativa = d.get("tentativa")
+        identificador = d.get("execucao")
+        if ev == "inicio":
+            autorizado = self._iniciar_execucao(cor, tentativa, identificador)
+            self._enviar_json({"ok": autorizado}, 200 if autorizado else 409)
+            return
+
         consulta = None
         with lock:
-            envio = programas[cor]
-            mesma_tentativa = envio["tentativa"] and d.get("tentativa") == envio["tentativa"]
-            ignorar = ev != "vazio" and (not mesma_tentativa or envio["aula_versao"] != aula["versao"])
-            evento_de_desafio = mesma_tentativa and envio["desafio"] is not None
-            # Fim normal, bloco Parar ou fim da observação com parada manual.
-            if not ignorar and evento_de_desafio and ev in ("fim", "parou_bloco", "abortado"):
-                if not envio["finalizado"] and envio["acertou"] is False:
-                    consulta = envio
-                envio["finalizado"] = True
+            execucao = execucoes.get(cor)
+            corresponde = (execucao and execucao["id"] == identificador
+                           and execucao["envio"]["tentativa"] == tentativa)
+            if corresponde and execucao["finalizada"]:
+                corresponde = False
+            desafio = corresponde and execucao["envio"]["desafio"]
+            if corresponde and ev in ("fim", "parou_bloco", "abortado"):
+                execucao["finalizada"] = True
+                if desafio:
+                    if not execucao["envio"]["acertou"]:
+                        consulta = execucao
+                    elif ev == "abortado":
+                        add_feedback(cor, "Execução interrompida. Apertem o botão 2 para tentar de novo.", "aviso")
+                    else:
+                        progresso[cor]["ok"] = True
+                        add_feedback(cor, "Muito bem, Squad %s! Desafio concluído. Quando o professor liberar, sigam para o próximo desafio!" % cor.capitalize(), "ok")
 
-        if ignorar or evento_de_desafio:
+        if desafio or (ev != "vazio" and not corresponde):
             if consulta:
                 threading.Thread(target=publicar_dica, args=(cor, consulta), daemon=True).start()
             self._enviar_json({"ok": True})
@@ -1109,10 +1149,7 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
 
         sq = squad_fala(cor)
 
-        if ev == "inicio":
-            add_feedback(cor, fala(u"Lá vou eu, %s! Torçam pra eu não tropeçar!" % sq,
-                                   u"Começando o programa do %s. Segura aí!" % sq), "info")
-        elif ev == "fim":
+        if ev == "fim":
             add_feedback(cor, fala(
                 u"Terminei, %s! Deu certo ou vamos ajustar alguma coisa?" % sq,
                 u"Programa concluído, %s! Cheguei inteira, hehe. Fiz o que o desafio pedia?" % sq), "ok")
