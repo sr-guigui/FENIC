@@ -1042,8 +1042,7 @@ async function sendToRobot() {
     });
     const r = await res.json();
     if (r.status === 'sucesso') {
-      const confirmar = r.acertou === null ? '' : ' Selecione a equipe no robô e aperte o botão 2.';
-      showToast(r.mensagem + confirmar, 6500);
+      showToast(r.mensagem, 6500);
     } else if (r.mensagem) {
       showToast(r.mensagem, 5000);
     }
@@ -1133,7 +1132,7 @@ window.addEventListener('DOMContentLoaded', () => {
   pintarOffline();
   atualizarSensores();
   setInterval(atualizarSensores, 500);     // sensores em tempo real
-  setInterval(buscarFeedbacks, 1500);      // feedbacks humanizados
+  setInterval(buscarFeedbacks, 500);      // feedbacks humanizados
   buscarAula();
   setInterval(buscarAula, 2000);           // desafio ativo (popup para todos)
 });

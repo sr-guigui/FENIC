@@ -12,15 +12,17 @@ No computador do servidor, abra `http://localhost:5000/professor` para escolher 
 
 ## Aula e feedback
 
-1. O professor escolhe o desafio. A equipe monta o JSON e envia o programa. O servidor compara o comportamento previsto com os critérios do desafio, aceitando as soluções equivalentes previstas pela rubrica.
-2. A Léia dá os parabéns ou diz “Quase lá”. Selecione a cor da equipe no ESP32 e aperte o botão 2 para executar. O resultado inicial compara a programação. A execução permite observar o que o robô fez fisicamente.
-3. Ao chegar um evento de fim ou de parada da tentativa incorreta, o servidor envia à Groq o JSON compilado para o ESP32, o enunciado e o critério. A Groq escolhe um foco e, quando possível, o bloco a observar. A interface recebe uma pergunta de revisão sem a resposta do desafio. Se o serviço estiver indisponível, aparece uma dica local do mesmo desafio.
+1. O professor escolhe o desafio. A equipe monta e envia o programa. O ESP32 sincroniza em segundo plano os programas das equipes e guarda as cópias na memória enquanto está ligado.
+2. Selecione a cor da equipe no robô e aperte o botão 2. O ESP32 confirma o início com o servidor antes de mover os motores. O servidor publica “Parabéns” ou “Quase lá” nas páginas que estiverem abertas na cor selecionada. O resultado compara o JSON com os critérios do desafio.
+3. Ao terminar, a equipe que acertou recebe um incentivo para seguir ao próximo exercício quando o professor liberar. Se errou, a Groq compara o programa executado com o desafio para escolher uma dica sem revelar a resposta. Se a Groq estiver indisponível, o servidor usa uma dica local. Nos programas contínuos, o botão físico encerra a observação após pelo menos um ciclo completo. Uma parada de emergência registra a interrupção e permite tentar novamente.
+
+O robô precisa conseguir falar com o servidor para confirmar cada início. Gravar um programa novo enquanto o robô está andando prepara outra tentativa, que começa no próximo acionamento do botão 2.
 
 O Edge usa a Microsoft Francisca quando ela aparece nas vozes disponíveis no navegador. O Chrome prioriza vozes brasileiras como Google português do Brasil, Maria ou Luciana e pode usar outra voz pt-BR disponível no aparelho. Use o botão de som no painel de feedbacks para desligar a leitura. A disponibilidade e o timbre dependem do sistema e do navegador.
 
 ## ESP32
 
-Abra a pasta `esp(platformIO)` no PlatformIO, configure a rede e `SERVIDOR_URL` em `src/main.cpp`, compile para `esp32dev` e grave o firmware. A V5 inclui a identificação da tentativa nos eventos de execução. Use o firmware desta pasta para que a dica seja associada ao programa que o robô acabou de executar.
+Abra a pasta `esp(platformIO)` no PlatformIO, configure a rede e `SERVIDOR_URL` em `src/main.cpp`, compile para `esp32dev` e grave o firmware. Atualize servidor e firmware juntos. Cada evento identifica a equipe, o programa enviado e a execução iniciada pelo botão 2.
 
 ```sh
 pio run
