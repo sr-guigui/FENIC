@@ -410,7 +410,14 @@ bool postJson(const char* caminho, const String& corpo, JsonDocument* resposta) 
   http.addHeader("Content-Type", "application/json");
   int codigo = http.POST(corpo);
   bool ok = (codigo == 200);
-  if (ok && resposta) deserializeJson(*resposta, http.getString());
+  if (resposta && codigo > 0) {
+    DeserializationError erro = deserializeJson(*resposta, http.getString());
+    if (erro) {
+      Serial.printf("[Rede] Resposta inválida em %s: %s\n", caminho, erro.c_str());
+      ok = false;
+    }
+  }
+  if (codigo != 200) Serial.printf("[Rede] POST %s: HTTP %d\n", caminho, codigo);
   http.end();
   return ok;
 }
@@ -432,6 +439,7 @@ void processarEventoPendente() {
   serializeJson(doc, corpo);
   if (postJson("/api/esp/evento", corpo, nullptr)) {
     xQueueReceive(filaEventos, &item, 0);
+    Serial.printf("[ESP32] Evento confirmado: %s (%s)\n", item.nome, EQUIPES[item.equipe].nome);
     aguardaNovaTentativa = false;
   } else {
     ultimaFalha = millis();
@@ -445,7 +453,14 @@ bool baixarPrograma(int equipe, JsonDocument& destino) {
   String url = String(SERVIDOR_URL) + "/pegar/" + EQUIPES[equipe].nome;
   if (!iniciarHttp(http, secureClient, url)) return false;
   int codigo = http.GET();
-  bool ok = codigo == 200 && !deserializeJson(destino, http.getStream());
+  bool ok = false;
+  if (codigo == 200) {
+    DeserializationError erro = deserializeJson(destino, http.getString());
+    ok = !erro;
+    if (erro) Serial.printf("[Rede] Programa inválido: %s\n", erro.c_str());
+  } else {
+    Serial.printf("[Rede] GET %s: HTTP %d\n", url.c_str(), codigo);
+  }
   http.end();
   return ok;
 }
@@ -459,7 +474,13 @@ bool confirmarInicio(int equipe, const JsonDocument& programa, const char* id) {
   String corpo;
   serializeJson(doc, corpo);
   JsonDocument resposta;
-  return postJson("/api/esp/evento", corpo, &resposta) && (resposta["ok"] | false);
+  bool ok = postJson("/api/esp/evento", corpo, &resposta) && (resposta["ok"] | false);
+  if (ok) {
+    Serial.printf("[ESP32] %s\n", resposta["mensagem"] | "Execução confirmada.");
+  } else {
+    Serial.printf("[ESP32] Início sem confirmação: %s\n", resposta["erro"] | "Sem resposta válida do servidor.");
+  }
+  return ok;
 }
 
 int prepararExecucao(int equipe) {

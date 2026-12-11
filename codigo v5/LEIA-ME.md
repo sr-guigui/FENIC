@@ -27,3 +27,5 @@ Abra a pasta `esp(platformIO)` no PlatformIO, configure a rede e `SERVIDOR_URL` 
 ```sh
 pio run
 ```
+
+No terminal do servidor, procure “Execução iniciada” e “Execução encerrada”. A linha “Buscou o programa” registra apenas o download. Se o início for recusado, veja o motivo no terminal ou no Monitor Serial a 115200 baud.

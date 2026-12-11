@@ -90,10 +90,11 @@ def agora_hora():
     return time.strftime("%H:%M:%S")
 
 
-def add_feedback(cor, texto, tipo="info"):
+def add_feedback(cor, texto, tipo="info", fase=None):
     global _proximo_feedback
     with lock:
         item = {"id": _proximo_feedback, "hora": agora_hora(), "cor": cor, "tipo": tipo, "texto": texto}
+        item.update(fase=fase, criado=time.monotonic())
         _proximo_feedback += 1
         feedbacks.append(item)
         del feedbacks[:-150]
@@ -799,7 +800,7 @@ def publicar_dica(cor, execucao):
     pergunta = personalizar_dica(envio["desafio"], envio["programa"], envio["diagnostico"])
     with lock:
         if execucoes.get(cor) is execucao and envio["aula_versao"] == aula["versao"]:
-            add_feedback(cor, u"Dica, Squad %s: %s" % (cor.capitalize(), pergunta), "dica")
+            add_feedback(cor, u"Dica, Squad %s: %s" % (cor.capitalize(), pergunta), "dica", fase="fim")
 
 
 # ------------------------------------------------------------------ aula (professor -> alunos)
@@ -931,7 +932,7 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
             with lock:
                 itens = [f for f in feedbacks if f["id"] > desde and (not cor or f["cor"] in (None, cor))]
                 ultimo = feedbacks[-1]["id"] if feedbacks else 0
-            self._enviar_json({"feedbacks": itens, "ultimo_id": ultimo})
+            self._enviar_json({"feedbacks": itens, "ultimo_id": ultimo, "agora": time.monotonic()})
 
         elif caminho.startswith("/pegar/"):
             cor = caminho.replace("/pegar/", "", 1).strip("/").lower()
@@ -1081,29 +1082,45 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------- eventos do ESP32
     def _iniciar_execucao(self, cor, tentativa, identificador):
-        if (not isinstance(identificador, str) or len(identificador) != 32
-                or any(c not in "0123456789abcdef" for c in identificador)):
-            return False
+        legado = identificador is None
+        if not legado and (not isinstance(identificador, str) or len(identificador) != 32
+                           or any(c not in "0123456789abcdef" for c in identificador)):
+            return {"ok": False, "erro": "Identificador de execução inválido. Atualize o firmware."}
+        if not tentativa:
+            return {"ok": False, "erro": "Firmware sem identificador do programa. Grave o firmware da V5."}
         with lock:
             anterior = execucoes.get(cor)
-            if anterior and anterior["id"] == identificador:
-                return not anterior["finalizada"] and anterior["envio"]["tentativa"] == tentativa
+            if anterior and anterior["id"] == identificador and not anterior["finalizada"]:
+                if anterior["envio"]["tentativa"] == tentativa:
+                    return anterior["confirmacao"]
             envio = programas[cor]
-            if not tentativa or envio["tentativa"] != tentativa or envio["aula_versao"] != aula["versao"]:
-                return False
-            execucoes[cor] = {"id": identificador, "envio": envio, "finalizada": False}
+            if envio["tentativa"] != tentativa or envio["aula_versao"] != aula["versao"]:
+                return {"ok": False, "erro": "Programa desatualizado. Envie novamente na atividade atual."}
+            if anterior and not legado and anterior["id"] == identificador:
+                return {"ok": False, "erro": "Esta execução já foi registrada."}
             equipe = "Squad %s" % cor.capitalize()
+            acertou = envio["acertou"]
+            if acertou is True:
+                mensagem = "Execução iniciada, %s! Parabéns, o código atende ao desafio." % equipe
+                tipo = "ok"
+            elif acertou is False:
+                mensagem = "Execução iniciada, %s! Quase lá. Prestem atenção ao que o robô faz." % equipe
+                tipo = "erro"
+            else:
+                mensagem = "Execução iniciada, %s! Vou executar o programa em modo livre." % equipe
+                tipo = "info"
+
+            confirmacao = {"ok": True, "estado": "iniciado", "acertou": acertou, "mensagem": mensagem}
+            execucoes[cor] = {"id": identificador, "envio": envio, "finalizada": False,
+                             "confirmacao": confirmacao}
+            add_feedback(cor, mensagem, tipo, fase="inicio")
             if envio["desafio"]:
                 progresso[cor]["tent"] += 1
-                if envio["acertou"]:
-                    add_feedback(cor, "Parabéns, %s! O código atende ao desafio. Vou executar agora." % equipe, "ok")
-                else:
-                    add_feedback(cor, "Quase lá, %s! Vou executar. Prestem atenção ao que o robô faz." % equipe, "erro")
             else:
-                add_feedback(cor, "Vou executar o programa do %s!" % equipe, "info")
                 for tipo, texto in avisos_modo_livre(cor, envio["programa"]):
                     add_feedback(cor, texto, tipo)
-            return True
+            print("[ESP32] %s Programa #%d%s" % (mensagem, envio["id"], " (firmware V5 anterior)" if legado else ""), flush=True)
+            return confirmacao
 
     def _post_evento(self):
         d = self._ler_json()
@@ -1118,8 +1135,10 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
         tentativa = d.get("tentativa")
         identificador = d.get("execucao")
         if ev == "inicio":
-            autorizado = self._iniciar_execucao(cor, tentativa, identificador)
-            self._enviar_json({"ok": autorizado}, 200 if autorizado else 409)
+            confirmacao = self._iniciar_execucao(cor, tentativa, identificador)
+            if not confirmacao["ok"]:
+                print("[ESP32] Início recusado (%s): %s" % (cor, confirmacao["erro"]), flush=True)
+            self._enviar_json(confirmacao, 200 if confirmacao["ok"] else 409)
             return
 
         consulta = None
@@ -1127,19 +1146,23 @@ class HandlerLeiaLab(BaseHTTPRequestHandler):
             execucao = execucoes.get(cor)
             corresponde = (execucao and execucao["id"] == identificador
                            and execucao["envio"]["tentativa"] == tentativa)
+            if not corresponde and ev in ("fim", "parou_bloco", "abortado"):
+                print("[ESP32] Fim ignorado (%s): não corresponde a um início confirmado." % cor, flush=True)
             if corresponde and execucao["finalizada"]:
                 corresponde = False
             desafio = corresponde and execucao["envio"]["desafio"]
             if corresponde and ev in ("fim", "parou_bloco", "abortado"):
                 execucao["finalizada"] = True
+                print("[ESP32] Execução encerrada (%s, programa #%d): %s" %
+                      (cor, execucao["envio"]["id"], ev), flush=True)
                 if desafio:
                     if not execucao["envio"]["acertou"]:
                         consulta = execucao
                     elif ev == "abortado":
-                        add_feedback(cor, "Execução interrompida. Apertem o botão 2 para tentar de novo.", "aviso")
+                        add_feedback(cor, "Execução interrompida. Apertem o botão 2 para tentar de novo.", "aviso", fase="fim")
                     else:
                         progresso[cor]["ok"] = True
-                        add_feedback(cor, "Muito bem, Squad %s! Desafio concluído. Quando o professor liberar, sigam para o próximo desafio!" % cor.capitalize(), "ok")
+                        add_feedback(cor, "Muito bem, Squad %s! Desafio concluído. Quando o professor liberar, sigam para o próximo desafio!" % cor.capitalize(), "ok", fase="fim")
 
         if desafio or (ev != "vazio" and not corresponde):
             if consulta:
@@ -1265,7 +1288,7 @@ def preparar_certificado(ip):
         from cryptography.x509.oid import NameOID
         chave = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         nome = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, u"LeiaLab")])
-        agora = datetime.datetime.utcnow()
+        agora = datetime.datetime.now(datetime.timezone.utc)
         cert = (x509.CertificateBuilder().subject_name(nome).issuer_name(nome)
                 .public_key(chave.public_key()).serial_number(x509.random_serial_number())
                 .not_valid_before(agora - datetime.timedelta(days=1))
