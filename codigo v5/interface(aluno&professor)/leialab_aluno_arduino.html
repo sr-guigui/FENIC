@@ -586,10 +586,14 @@ async function buscarFeedbacks() {
     novos.forEach(desenharFeedback);
     if (novos.length) {
       ultimoFeedbackId = Math.max(ultimoFeedbackId, ...novos.map(f => f.id));
-      if (!primeiraCargaFb) {
-        showToast(`🤖 ${novos[novos.length - 1].texto}`, 6500);
-        novos.forEach(f => falar(f.texto));
-        if (!fbPanel.classList.contains('show')) { fbNaoLidos += novos.length; atualizarBadge(); }
+      const anunciar = primeiraCargaFb
+        ? novos.filter(f => f.fase && dados.agora - f.criado <= 10)
+        : novos;
+      if (anunciar.length) {
+        const destaque = anunciar.filter(f => f.fase).pop() || anunciar[anunciar.length - 1];
+        showToast(`🤖 ${destaque.texto}`, 6500);
+        anunciar.forEach(f => falar(f.texto));
+        if (!fbPanel.classList.contains('show')) { fbNaoLidos += anunciar.length; atualizarBadge(); }
       }
     }
     primeiraCargaFb = false;
