@@ -64,7 +64,7 @@ int GIRO_ESQ_VEL_ESQ = 212;
 int GIRO_ESQ_VEL_DIR = 250;
 
 // ---- Velocidade de GIRO: DIREITA ----------------------------------------
-int GIRO_DIR_VEL_ESQ = 216;
+int GIRO_DIR_VEL_ESQ = 192;
 int GIRO_DIR_VEL_DIR = 222;
 
 // ---- Pulso de arranque (KICK) separado por movimento --------------------
